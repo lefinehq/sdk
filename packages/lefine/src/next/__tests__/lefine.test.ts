@@ -38,11 +38,12 @@ let n = 0;
 /** A Lefine edge for one app id; `ir` serves messages.ir.json too. Records each request's Next cache options. */
 function edge(ir = false, extra: Partial<Parameters<typeof createLefine>[0]> = {}) {
   const app = `${APP.slice(0, -2)}${String(++n).padStart(2, "0")}`; // a fresh app per test: the loader caches per app
-  const seen: Array<{ path: string; sdk: string | null; next: unknown; headers?: Record<string, string> }> = [];
+  const seen: Array<{ path: string; sdk: string | null; rev: string | null; next: unknown; headers?: Record<string, string> }> = [];
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit & { next?: unknown }) => {
     const path = new URL(String(input)).pathname;
-    seen.push({ path, sdk: new URL(String(input)).searchParams.get("sdk"), next: init?.next, headers: init?.headers as Record<string, string> });
+    seen.push({ path, sdk: new URL(String(input)).searchParams.get("sdk"), rev: new URL(String(input)).searchParams.get("rev"), next: init?.next, headers: init?.headers as Record<string, string> });
     if (path === `/${app}/manifest.json`) {
+      if (new Headers(init?.headers).get("If-None-Match") === '"m1"') return new Response(null, { status: 304 });
       const files = Object.fromEntries(Object.entries(TEXTS).map(([lc, body]) => [lc, { version: V, sha256: sha(body), keyCount: 3, ...(ir ? { ir: true } : {}) }]));
       return Response.json({ schema: 2, revision: 1, languages: [{ code: "en" }, { code: "de" }], files }, { headers: { etag: '"m1"' } });
     }
@@ -78,13 +79,21 @@ describe("createLefine", () => {
     for (const s of seen) expect(s.next).toBeUndefined();
   });
 
-  it("under Next's cache the manifest is asked once and without If-None-Match (audit, unverified point 1)", async () => {
+  it("revalidates after Next cache expiry and reuses the body on 304", async () => {
     const { lefine, seen } = edge();
     await lefine.getStrings("de", "home");
     await lefine.getStrings("de", "home");
     const manifests = seen.filter((s) => s.path.endsWith("/manifest.json"));
     expect(manifests.length).toBe(1);
-    for (const m of manifests) expect(Object.keys(m.headers ?? {}).map((h) => h.toLowerCase())).not.toContain("if-none-match");
+    expect(manifests[0]?.headers).toBeUndefined();
+
+    store.clear();
+    const t = await lefine.getStrings("de", "home");
+    expect(t("title", { name: "Ada" })).toBe("Hallo Ada");
+    const refreshed = seen.filter((s) => s.path.endsWith("/manifest.json"));
+    expect(refreshed).toHaveLength(2);
+    expect(refreshed[1]?.headers).toEqual({ "If-None-Match": '"m1"' });
+    expect(refreshed[1]?.rev).toBe("1");
   });
 
   it("uses the edge's compiled file when it has one", async () => {

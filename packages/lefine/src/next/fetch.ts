@@ -19,8 +19,11 @@ interface Got {
 
 const VERSIONED = /\/v\/[a-z0-9]{6,12}-[a-z0-9]{4,12}\//;
 
-const get = async (url: string): Promise<Got> => {
-  const res = await fetch(url);
+const MAX_MANIFESTS = 100;
+const manifests = new Map<string, Got & { etag: string; revision?: number }>();
+
+const get = async (url: string, etag?: string): Promise<Got> => {
+  const res = await fetch(url, etag ? { headers: { "If-None-Match": etag } } : undefined);
   return { status: res.status, body: await res.text(), type: res.headers.get("content-type"), etag: res.headers.get("etag") };
 };
 
@@ -45,7 +48,7 @@ export function createNextFetch(tag: string, name: string): typeof fetch {
     [`${name}-file`],
     { tags: [tag], revalidate: false },
   );
-  const minute = unstable_cache(get, [name], { tags: [tag], revalidate: 60 });
+  const minute = unstable_cache((url: string) => get(url), [name], { tags: [tag], revalidate: 60 });
 
   async function cached(url: string): Promise<Got> {
     const manifest = new URL(url);
@@ -54,10 +57,27 @@ export function createNextFetch(tag: string, name: string): typeof fetch {
       manifest.searchParams.delete("rev");
       // The held revision is telemetry, so it must not create another Next cache entry.
       const getManifest = unstable_cache(
-        (key: string) => {
+        async (key: string) => {
           const request = new URL(key);
-          if (revision !== null) request.searchParams.set("rev", revision);
-          return get(request.href);
+          const held = manifests.get(key);
+          const rev = revision ?? held?.revision;
+          if (rev !== undefined) request.searchParams.set("rev", String(rev));
+          let got = await get(request.href, held?.etag);
+          if (got.status === 304 && held) return held;
+          if (got.status === 304) got = await get(request.href);
+          if (got.status === 304) throw new Error("Lefine manifest returned 304 without a cached body");
+          if (got.status === 200 && got.etag && got.body) {
+            let revision: number | undefined;
+            try {
+              const value = JSON.parse(got.body)?.revision;
+              if (Number.isInteger(value)) revision = value;
+            } catch {
+              return got;
+            }
+            manifests.set(key, { ...got, etag: got.etag, revision });
+            if (manifests.size > MAX_MANIFESTS) manifests.delete(manifests.keys().next().value!);
+          }
+          return got;
         },
         [name, "manifest"],
         { tags: [tag], revalidate: 60 },
@@ -73,7 +93,6 @@ export function createNextFetch(tag: string, name: string): typeof fetch {
     }
   }
 
-  // Headers (If-None-Match) are not sent: the cache answers with the whole body.
   return (input, init) => {
     const url = input instanceof Request ? input.url : String(input);
     const answer = cached(url).then(
