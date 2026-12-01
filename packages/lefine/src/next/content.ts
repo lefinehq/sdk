@@ -22,7 +22,14 @@ export function createNextContentClient<M extends object = ContentModels>(
   config: Omit<ContentClientConfig, "fetch" | "fetchInit" | "preview">,
 ): ContentClient<M> {
   // manifestTtlMs 0: the loader's own copy must not outlive a publish webhook (Next's cache is the one copy, as for strings).
-  return createContentClient<M>({ manifestTtlMs: 0, ...config, fetch: (input, init) => contentFetch(input, init) });
+  return createContentClient<M>({ manifestTtlMs: 0, ...config, fetch: (input, init) => {
+    const url = new URL(input);
+    if (url.pathname.endsWith("/manifest.json")) {
+      const sdk = url.searchParams.get("sdk");
+      if (sdk) url.searchParams.set("sdk", `next/${sdk.split("/").at(-1)}`);
+    }
+    return contentFetch(url, init);
+  } });
 }
 
 export interface NextContentConfig extends Omit<ContentClientConfig, "fetch" | "fetchInit" | "preview"> {

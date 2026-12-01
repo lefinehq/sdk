@@ -4,6 +4,7 @@
 // (its changes.json) for the page's language. Every caller checks process.env.NODE_ENV, so a production build drops
 // this file (react/__tests__/size.test.ts).
 
+import { manifestUrl, sdkRuntime } from "../manifest-request.js";
 /** Where the app's files are on the edge (`{cdn}/{appId}`) and the revision the page was rendered from. */
 export interface LiveStrings {
   base: string;
@@ -22,7 +23,7 @@ export function watchPublishes(live: LiveStrings | undefined, locale: string): (
   const tick = async () => {
     if (stopped) return;
     try {
-      const manifest = (await (await fetch(`${live.base}/manifest.json`, { cache: "no-store" })).json()) as { revision?: number; version?: string };
+      const manifest = (await (await fetch(manifestUrl(live.base, sdkRuntime(), live.revision), { cache: "no-store" })).json()) as { revision?: number; version?: string };
       if (typeof manifest.revision === "number" && manifest.revision > seen) {
         seen = manifest.revision;
         show(await changedCount(live.base, manifest.version, locale));

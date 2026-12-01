@@ -38,10 +38,10 @@ let n = 0;
 /** A Lefine edge for one app id; `ir` serves messages.ir.json too. Records each request's Next cache options. */
 function edge(ir = false, extra: Partial<Parameters<typeof createLefine>[0]> = {}) {
   const app = `${APP.slice(0, -2)}${String(++n).padStart(2, "0")}`; // a fresh app per test: the loader caches per app
-  const seen: Array<{ path: string; next: unknown; headers?: Record<string, string> }> = [];
+  const seen: Array<{ path: string; sdk: string | null; next: unknown; headers?: Record<string, string> }> = [];
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit & { next?: unknown }) => {
     const path = new URL(String(input)).pathname;
-    seen.push({ path, next: init?.next, headers: init?.headers as Record<string, string> });
+    seen.push({ path, sdk: new URL(String(input)).searchParams.get("sdk"), next: init?.next, headers: init?.headers as Record<string, string> });
     if (path === `/${app}/manifest.json`) {
       const files = Object.fromEntries(Object.entries(TEXTS).map(([lc, body]) => [lc, { version: V, sha256: sha(body), keyCount: 3, ...(ir ? { ir: true } : {}) }]));
       return Response.json({ schema: 2, revision: 1, languages: [{ code: "en" }, { code: "de" }], files }, { headers: { etag: '"m1"' } });
@@ -68,8 +68,11 @@ describe("createLefine", () => {
     expect(seen.map((s) => s.path.split("/").pop())).toEqual(["manifest.json", "translations.json"]);
     // Through unstable_cache (Cache Components ignore fetch's own cache options): the manifest kept 60 s, a
     // versioned file until a webhook, both tagged for it.
+    expect(seen[0]?.sdk).toMatch(/^next\//);
+    expect(seen[1]?.sdk).toBeNull();
     expect(caches.map((c) => c.options)).toEqual([
       { tags: ["lefine-strings"], revalidate: false },
+      { tags: ["lefine-strings"], revalidate: 60 },
       { tags: ["lefine-strings"], revalidate: 60 },
     ]);
     for (const s of seen) expect(s.next).toBeUndefined();

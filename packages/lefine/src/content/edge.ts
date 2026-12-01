@@ -6,6 +6,7 @@
  *  4. If the manifest cannot be read, the last copy keeps serving. Without a copy the error is thrown.
  *  5. A missing manifest (404) means nothing is published: `null`, never an error.
  */
+import { manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
 import { sha256Hex } from "../strings/sha256.js";
 import {
@@ -89,7 +90,7 @@ export function createEdgeReader(options: EdgeReaderOptions): EdgeReader {
   }
 
   async function loadManifest(): Promise<ContentManifest | null> {
-    const url = `${base}/manifest.json`;
+    const url = manifestUrl(base, sdkRuntime(), cached?.manifest.revision);
     const init = options.fetchInit?.({ kind: "manifest" });
     let res: Response;
     try {

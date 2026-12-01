@@ -93,7 +93,7 @@
     "cli"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json && bun scripts/build-cli.ts",
+    "build": "tsc -p tsconfig.json && bun scripts/build-version.ts && bun scripts/build-cli.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run --root ../.. packages/lefine",
     "check:package": "bunx publint@0.3.25 --strict && bunx @arethetypeswrong/cli@0.18.5 --pack . --profile esm-only",

@@ -28,7 +28,7 @@ export function createLefine(config: LefineConfig) {
   // instance serve old texts after a webhook. bench/ and docs/benchmark.md.)
   // No promise shared between renders: with Cache Components the layout's Provider and the page's getStrings, awaiting
   // one manifest request, stopped `next build` of a fresh create-next-app 16.4 (2026-10-28). Next's cache dedupes.
-  const core = createCore(config, { fetch: nextFetch, manifestTtlMs: 0, shareInFlight: false, wrap: keyed });
+  const core = createCore(config, { runtime: "next", fetch: nextFetch, manifestTtlMs: 0, shareInFlight: false, wrap: keyed });
   /** The configured spelling of a locale; an unknown one is a 404 page. */
   const known = (locale: string): string => findLocale(routing, locale) ?? notFound();
 

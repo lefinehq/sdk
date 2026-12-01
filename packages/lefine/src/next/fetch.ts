@@ -48,6 +48,22 @@ export function createNextFetch(tag: string, name: string): typeof fetch {
   const minute = unstable_cache(get, [name], { tags: [tag], revalidate: 60 });
 
   async function cached(url: string): Promise<Got> {
+    const manifest = new URL(url);
+    if (manifest.pathname.endsWith("/manifest.json")) {
+      const revision = manifest.searchParams.get("rev");
+      manifest.searchParams.delete("rev");
+      // The held revision is telemetry, so it must not create another Next cache entry.
+      const getManifest = unstable_cache(
+        (key: string) => {
+          const request = new URL(key);
+          if (revision !== null) request.searchParams.set("rev", revision);
+          return get(request.href);
+        },
+        [name, "manifest"],
+        { tags: [tag], revalidate: 60 },
+      );
+      return getManifest(manifest.href);
+    }
     if (!VERSIONED.test(url)) return minute(url);
     try {
       return await forever(url);

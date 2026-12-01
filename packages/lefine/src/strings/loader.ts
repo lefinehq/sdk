@@ -18,6 +18,7 @@
  * One loader per app; keep it at module scope on a server.
  */
 
+import { manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
 import { IR_FORMAT, type IrFile, type MessageTree } from "./ir.js";
 import { sha256Hex } from "./sha256.js";
@@ -76,6 +77,7 @@ export interface StringsUpdate {
 }
 
 export interface LoaderConfig {
+  runtime?: "next";
   /** The app's id, `app_...` (Lefine: Settings, App, App id; or `npx lefine init` writes it). */
   project: string;
   cdnBaseUrl?: string;
@@ -237,7 +239,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
 
   async function fetchManifest(): Promise<Manifest> {
     try {
-      const res = await get(`${base}/manifest.json`, current?.etag ? { "If-None-Match": current.etag } : {});
+      const res = await get(manifestUrl(base, config.runtime ?? sdkRuntime(), current?.manifest.revision), current?.etag ? { "If-None-Match": current.etag } : {});
       failedManifest = !res.ok && res.status !== 304;
       if (res.status === 304 && current) {
         current = { ...current, at: clock() };

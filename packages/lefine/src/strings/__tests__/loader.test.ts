@@ -78,10 +78,14 @@ describe("createStringsLoader", () => {
     const { e, loader } = setup();
     await loader.load("en");
     await loader.load("en");
-    const manifests = e.requests.filter((r) => r.url.endsWith("manifest.json"));
+    const manifests = e.requests.filter((r) => r.url.split("?")[0]!.endsWith("manifest.json"));
+    expect(new URL(manifests[0]!.url).searchParams.get("sdk")).toMatch(/^js\/\d/);
+    expect(new URL(manifests[0]!.url).searchParams.has("rev")).toBe(false);
+    expect(new URL(manifests[1]!.url).searchParams.get("rev")).toBe("1");
+    expect(e.requests.filter((r) => !r.url.includes("/manifest.json")).every((r) => !new URL(r.url).search)).toBe(true);
     expect(manifests.at(-1)?.ifNoneMatch).toBe('"m1"');
     // Same version and sha256: the file is not fetched again.
-    expect(e.requests.filter((r) => r.url.endsWith("en/translations.json"))).toHaveLength(1);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("en/translations.json"))).toHaveLength(1);
   });
 
   it("fetches a locale again only when its version or sha256 changed", async () => {
@@ -93,7 +97,7 @@ describe("createStringsLoader", () => {
     expect((await loader.load("en")).texts).toEqual(JSON.parse(EN2));
     await loader.load("de");
     await loader.load("de");
-    expect(e.requests.filter((r) => r.url.endsWith("de/translations.json"))).toHaveLength(1);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("de/translations.json"))).toHaveLength(1);
   });
 
   it("ignores a manifest with a lower revision", async () => {
@@ -138,7 +142,7 @@ describe("createStringsLoader", () => {
 
   it("asks for the compiled file only when the manifest lists it, and a listed one that fails is not asked for again", async () => {
     const { e, loader } = setup();
-    const irRequests = () => e.requests.filter((r) => r.url.endsWith("/messages.ir.json")).length;
+    const irRequests = () => e.requests.filter((r) => r.url.split("?")[0]!.endsWith("/messages.ir.json")).length;
     // An app that never published IR (the Landing app, 2026-10-27: every request was a 404): no request at all.
     await loader.load("en");
     await loader.load("de");
@@ -211,8 +215,8 @@ describe("createStringsLoader", () => {
   it("concurrent loads of one locale share one request", async () => {
     const { e, loader } = setup();
     await Promise.all([loader.load("en"), loader.load("en"), loader.load("EN")]);
-    expect(e.requests.filter((r) => r.url.endsWith("en/translations.json"))).toHaveLength(1);
-    expect(e.requests.filter((r) => r.url.endsWith("manifest.json"))).toHaveLength(1);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("en/translations.json"))).toHaveLength(1);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("manifest.json"))).toHaveLength(1);
   });
 
   it("with shareInFlight: false (lefine/next) every call has its own request, and a verified file is still not fetched again", async () => {
@@ -220,10 +224,10 @@ describe("createStringsLoader", () => {
     const { e } = setup();
     const loader = createStringsLoader({ project: "app_web1", cdnBaseUrl: "https://cdn.test", fetch: e.fetch, manifestTtlMs: 0, shareInFlight: false });
     await Promise.all([loader.load("en"), loader.load("en")]);
-    expect(e.requests.filter((r) => r.url.endsWith("manifest.json"))).toHaveLength(2);
-    expect(e.requests.filter((r) => r.url.endsWith("en/translations.json"))).toHaveLength(2);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("manifest.json"))).toHaveLength(2);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("en/translations.json"))).toHaveLength(2);
     await loader.load("en");
-    expect(e.requests.filter((r) => r.url.endsWith("en/translations.json"))).toHaveLength(2);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("en/translations.json"))).toHaveLength(2);
   });
 
   it("a locale the manifest does not list says it is not published", async () => {
@@ -325,7 +329,7 @@ describe("stale while revalidate (createStrings with a snapshot)", () => {
     const loader = createStringsLoader({ project: "app_web1", cdnBaseUrl: "https://cdn.test", fetch: e.fetch, manifestTtlMs: 10_000, staleWhileRevalidate: true });
     return { e, loader };
   };
-  const manifests = (e: ReturnType<typeof edge>) => e.requests.filter((r) => r.url.endsWith("/manifest.json")).length;
+  const manifests = (e: ReturnType<typeof edge>) => e.requests.filter((r) => r.url.split("?")[0]!.endsWith("/manifest.json")).length;
   const EN2 = JSON.stringify({ common: { hello: "Hi {name}", bye: "Bye" } });
 
   it("within the TTL nothing is asked; past it the render gets what is in memory at once and one request refreshes it", async () => {
@@ -348,7 +352,7 @@ describe("stale while revalidate (createStrings with a snapshot)", () => {
 });
 
 describe("the edge is away (a build with the CDN down)", () => {
-  const manifests = (e: ReturnType<typeof edge>) => e.requests.filter((r) => r.url.endsWith("/manifest.json")).length;
+  const manifests = (e: ReturnType<typeof edge>) => e.requests.filter((r) => r.url.split("?")[0]!.endsWith("/manifest.json")).length;
   const settle = () => new Promise((r) => setTimeout(r, 0));
   const mem = () => {
     const data = new Map<string, string>();

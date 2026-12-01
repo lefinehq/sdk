@@ -84,7 +84,7 @@ export interface StringsProps {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Wrap = <T extends Translator<any, any>>(t: T) => T;
 
-export function createCore(config: ServerConfig, options: { fetch?: typeof fetch; manifestTtlMs?: number; staleWhileRevalidate?: boolean; shareInFlight?: boolean; wrap?: Wrap } = {}) {
+export function createCore(config: ServerConfig, options: { runtime?: "next"; fetch?: typeof fetch; manifestTtlMs?: number; staleWhileRevalidate?: boolean; shareInFlight?: boolean; wrap?: Wrap } = {}) {
   const { wrap = (t) => t, ...loaderOptions } = options;
   const storage = config.storage ?? (config.snapshot ? snapshotStorage(config.snapshot) : undefined);
   const loader = createStringsLoader({
