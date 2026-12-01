@@ -23,6 +23,7 @@ vi.mock("next/cache", () => ({
   },
 }));
 const { createLefine } = await import("../index.js");
+const { createNextFetch } = await import("../fetch.js");
 const { compileMessages } = await import("../../strings/compile.js");
 const { flightRender } = await import("./flight.js");
 
@@ -39,10 +40,10 @@ let n = 0;
 function edge(ir = false, extra: Partial<Parameters<typeof createLefine>[0]> = {}) {
   const app = `${APP.slice(0, -2)}${String(++n).padStart(2, "0")}`; // a fresh app per test: the loader caches per app
   let manifestError: string | undefined;
-  const seen: Array<{ path: string; sdk: string | null; rev: string | null; next: unknown; headers?: Record<string, string> }> = [];
+  const seen: Array<{ path: string; sdk: string | null; env: string | null; rev: string | null; next: unknown; headers?: Record<string, string> }> = [];
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit & { next?: unknown }) => {
-    const path = new URL(String(input)).pathname;
-    seen.push({ path, sdk: new URL(String(input)).searchParams.get("sdk"), rev: new URL(String(input)).searchParams.get("rev"), next: init?.next, headers: init?.headers as Record<string, string> });
+    const { pathname: path, searchParams } = new URL(String(input));
+    seen.push({ path, sdk: searchParams.get("sdk"), env: searchParams.get("env"), rev: searchParams.get("rev"), next: init?.next, headers: init?.headers as Record<string, string> });
     if (path === `/${app}/manifest.json`) {
       if (manifestError) return new Response(manifestError, { status: 404 });
       if (new Headers(init?.headers).get("If-None-Match") === '"m1"') return new Response(null, { status: 304 });
@@ -73,6 +74,7 @@ describe("createLefine", () => {
     // versioned file until a webhook, both tagged for it.
     expect(seen[0]?.sdk).toMatch(/^next\//);
     expect(seen[1]?.sdk).toBeNull();
+    expect(seen.map((s) => s.env)).toEqual(["server", null]);
     expect(caches.map((c) => c.options)).toEqual([
       { tags: ["lefine-strings"], revalidate: false },
       { tags: ["lefine-strings"], revalidate: 60 },
@@ -94,8 +96,21 @@ describe("createLefine", () => {
     expect(t("title", { name: "Ada" })).toBe("Hallo Ada");
     const refreshed = seen.filter((s) => s.path.endsWith("/manifest.json"));
     expect(refreshed).toHaveLength(2);
+    expect(refreshed.map((s) => s.env)).toEqual(["server", "server"]);
     expect(refreshed[1]?.headers).toEqual({ "If-None-Match": '"m1"' });
     expect(refreshed[1]?.rev).toBe("1");
+  });
+
+  it("shares the Next manifest cache across revisions in the same environment", async () => {
+    const fetch = vi.fn(async () => Response.json({ revision: 7 }));
+    globalThis.fetch = fetch;
+    const cachedFetch = createNextFetch("test", "manifest-cache-env");
+    const url = "https://cdn.test/app/manifest.json?sdk=next%2F0.12.0&env=server";
+
+    await cachedFetch(`${url}&rev=6`);
+    await cachedFetch(`${url}&rev=7`);
+
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`${url}&rev=6`, undefined);
   });
 
   it("clears the conditional entry on unpublish and falls back to the key", async () => {

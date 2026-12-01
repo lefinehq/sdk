@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { manifestUrl, sdkRuntime } from "../../manifest-request.js";
+import { SDK_VERSION } from "../../version.js";
 import { compileMessages } from "../compile.js";
 import { createStringsLoader, EdgeUnreachableError } from "../loader.js";
 
@@ -66,6 +68,44 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("manifest environment telemetry", () => {
+  const node = { versions: { node: "24.0.0" }, env: {} };
+
+  it.each<{ name: string; globals: Record<string, unknown>; env: string; runtime?: string }>([
+    { name: "browser", globals: { window: {}, document: {} }, env: "browser" },
+    { name: "React Native with browser shims", globals: { navigator: { product: "ReactNative" }, window: {}, document: {} }, env: "rn", runtime: "react-native" },
+    { name: "SSR with a window shim", globals: { window: {}, process: node }, env: "server" },
+    { name: "Next.js Edge", globals: { process: { env: { NEXT_RUNTIME: "edge" } } }, env: "edge" },
+    { name: "Vercel Edge", globals: { EdgeRuntime: "edge-runtime" }, env: "edge" },
+    { name: "Cloudflare Workers with Node compatibility", globals: { navigator: { userAgent: "Cloudflare-Workers" }, process: node }, env: "edge" },
+    { name: "Deno with Node compatibility", globals: { Deno: {}, process: node }, env: "edge" },
+    { name: "Bun", globals: { Bun: {}, process: { env: { NEXT_RUNTIME: "edge" } } }, env: "server" },
+    { name: "Node.js", globals: { process: node }, env: "server" },
+    { name: "Next.js Node.js", globals: { process: { env: { NEXT_RUNTIME: "nodejs" } } }, env: "server" },
+    { name: "missing globals", globals: {}, env: "server" },
+    {
+      name: "blocked navigator properties",
+      globals: { navigator: {
+        get product() { throw new Error("blocked"); },
+        get userAgent() { throw new Error("blocked"); },
+      } },
+      env: "server",
+    },
+  ])("sets env and keeps the parameter order in $name", ({ globals, env, runtime = "js" }) => {
+    const base = "https://cdn.test/app";
+    let url: string;
+    try {
+      for (const key of ["window", "document", "navigator", "process", "Bun", "Deno", "EdgeRuntime"]) {
+        vi.stubGlobal(key, globals[key]);
+      }
+      url = manifestUrl(base, sdkRuntime(), 7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(url).toBe(`${base}/manifest.json?sdk=${runtime}/${SDK_VERSION}&env=${env}&rev=7`);
+  });
+});
+
 describe("createStringsLoader", () => {
   it("reads the versioned file the manifest names and checks it", async () => {
     const { e, loader } = setup();
@@ -83,7 +123,7 @@ describe("createStringsLoader", () => {
     await loader.load("en");
     const manifests = e.requests.filter((r) => r.url.split("?")[0]!.endsWith("manifest.json"));
     expect(new URL(manifests[0]!.url).searchParams.get("sdk")).toMatch(/^js\/\d/);
-    expect(new URL(manifests[0]!.url).searchParams.has("rev")).toBe(false);
+    expect([...new URL(manifests[0]!.url).searchParams.keys()]).toEqual(["sdk", "env"]);
     expect(new URL(manifests[1]!.url).searchParams.get("rev")).toBe("1");
     expect(e.requests.filter((r) => !r.url.includes("/manifest.json")).every((r) => !new URL(r.url).search)).toBe(true);
     expect(manifests.at(-1)?.ifNoneMatch).toBe('"m1"');
