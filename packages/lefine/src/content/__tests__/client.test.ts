@@ -219,6 +219,33 @@ describe("lefine/content against the edge fixture", () => {
     );
   });
 
+  it("keeps content on other 404s and clears it only on explicit unpublish", async () => {
+    const edge = createFakeEdge();
+    let missing: string | undefined;
+    const content = createContentClient<Models>({
+      ...PROJECT,
+      cdnUrl: CDN,
+      manifestTtlMs: 0,
+      fetch: (url, init) => missing && new URL(url).pathname === MANIFEST_PATH
+        ? Promise.resolve(new Response(missing, { status: 404 }))
+        : edge.fetch(url, init),
+    });
+    expect(await content.list("posts", { locale: "en" })).toHaveLength(2);
+    for (const body of ['{"error":"not_published"}', 'invalid JSON']) {
+      missing = body;
+      expect(await content.list("posts", { locale: "en" })).toHaveLength(2);
+    }
+    missing = '{"error":"unpublished","revision":8}';
+    expect(await content.list("posts", { locale: "en" })).toEqual([]);
+    expect(await content.manifest()).toBeNull();
+
+    missing = undefined;
+    edge.requests.length = 0;
+    expect(await content.list("posts", { locale: "en" })).toHaveLength(2);
+    expect(edge.requests[0]?.ifNoneMatch).toBeNull();
+    expect(edge.requests).toHaveLength(2);
+  });
+
   it("a file whose bytes do not match the manifest is refused and not cached", async () => {
     const { edge, content } = setup();
     const path = `/${PROJECT.workspaceId}/${PROJECT.projectId}/c/v/mh3k2lc0-a1b2c3d4/en/posts.json`;

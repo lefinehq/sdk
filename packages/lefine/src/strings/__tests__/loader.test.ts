@@ -14,6 +14,7 @@ function edge() {
   let manifest: object = {};
   let etag = '"m1"';
   let down = false;
+  let manifestError: string | undefined;
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const ifNoneMatch = (init?.headers as Record<string, string>)?.["If-None-Match"];
@@ -21,6 +22,7 @@ function edge() {
     if (down) throw new Error("offline");
     const path = new URL(url).pathname;
     if (path.endsWith("/manifest.json")) {
+      if (manifestError) return new Response(manifestError, { status: 404 });
       if (ifNoneMatch === etag) return new Response(null, { status: 304 });
       return new Response(JSON.stringify(manifest), { headers: { etag } });
     }
@@ -35,6 +37,7 @@ function edge() {
       manifest = m;
       etag = e;
     },
+    setManifestError: (body?: string) => { manifestError = body; },
     setDown: (d: boolean) => {
       down = d;
     },
@@ -283,6 +286,32 @@ describe("device storage (React Native: AsyncStorage or MMKV behind { get, set }
     expect(await offline.locales()).toEqual(["en", "de"]);
     // A language never loaded online is not on the device: it says so, it does not invent texts.
     await expect(offline.load("de")).rejects.toThrow();
+  });
+
+  it("clears texts on explicit unpublish, persists the result, and accepts a later publish", async () => {
+    const { e } = setup();
+    const d = device();
+    const loader = launch(e, d.storage);
+    await loader.load("en");
+
+    for (const body of ['{"error":"not_published"}', 'invalid JSON']) {
+      e.setManifestError(body);
+      await loader.revalidate();
+      expect((await loader.load("en")).texts).toEqual(JSON.parse(EN));
+    }
+
+    e.setManifestError('{"error":"unpublished","revision":2}');
+    await loader.revalidate();
+    expect((await loader.load("en")).texts).toEqual({});
+    expect(await loader.locales()).toEqual([]);
+    e.setDown(true);
+    expect((await launch(e, d.storage).load("en")).texts).toEqual({});
+
+    e.setDown(false);
+    e.setManifestError();
+    await loader.revalidate();
+    expect((await loader.load("en")).texts).toEqual(JSON.parse(EN));
+    expect(new URL(e.requests.filter((r) => r.url.includes("/manifest.json")).at(-1)!.url).searchParams.has("rev")).toBe(false);
   });
 
   it("online, the device copy is served at once and the edge is asked in the background; the next load has the new release", async () => {

@@ -38,11 +38,13 @@ let n = 0;
 /** A Lefine edge for one app id; `ir` serves messages.ir.json too. Records each request's Next cache options. */
 function edge(ir = false, extra: Partial<Parameters<typeof createLefine>[0]> = {}) {
   const app = `${APP.slice(0, -2)}${String(++n).padStart(2, "0")}`; // a fresh app per test: the loader caches per app
+  let manifestError: string | undefined;
   const seen: Array<{ path: string; sdk: string | null; rev: string | null; next: unknown; headers?: Record<string, string> }> = [];
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit & { next?: unknown }) => {
     const path = new URL(String(input)).pathname;
     seen.push({ path, sdk: new URL(String(input)).searchParams.get("sdk"), rev: new URL(String(input)).searchParams.get("rev"), next: init?.next, headers: init?.headers as Record<string, string> });
     if (path === `/${app}/manifest.json`) {
+      if (manifestError) return new Response(manifestError, { status: 404 });
       if (new Headers(init?.headers).get("If-None-Match") === '"m1"') return new Response(null, { status: 304 });
       const files = Object.fromEntries(Object.entries(TEXTS).map(([lc, body]) => [lc, { version: V, sha256: sha(body), keyCount: 3, ...(ir ? { ir: true } : {}) }]));
       return Response.json({ schema: 2, revision: 1, languages: [{ code: "en" }, { code: "de" }], files }, { headers: { etag: '"m1"' } });
@@ -52,7 +54,7 @@ function edge(ir = false, extra: Partial<Parameters<typeof createLefine>[0]> = {
     if (m && ir) return Response.json({ format: 1, sha256: sha(TEXTS[m[1]!]!), messages: { ...compileMessages(JSON.parse(TEXTS[m[1]!]!)), home: { title: "from IR" } } });
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
-  return { lefine: createLefine({ project: app, locales: ["en", "de"], defaultLocale: "en", cdn: "https://cdn.test", ...extra }), seen };
+  return { lefine: createLefine({ project: app, locales: ["en", "de"], defaultLocale: "en", cdn: "https://cdn.test", ...extra }), seen, setManifestError: (body?: string) => { manifestError = body; } };
 }
 
 const realFetch = globalThis.fetch;
@@ -94,6 +96,21 @@ describe("createLefine", () => {
     expect(refreshed).toHaveLength(2);
     expect(refreshed[1]?.headers).toEqual({ "If-None-Match": '"m1"' });
     expect(refreshed[1]?.rev).toBe("1");
+  });
+
+  it("clears the conditional entry on unpublish and falls back to the key", async () => {
+    const { lefine, seen, setManifestError } = edge();
+    expect((await lefine.getStrings("de", "home"))("title", { name: "Ada" })).toBe("Hallo Ada");
+    setManifestError('{"error":"unpublished","revision":2}');
+    store.clear();
+    expect((await lefine.getStrings("de", "home"))("title")).toBe("home.title");
+
+    setManifestError();
+    store.clear();
+    expect((await lefine.getStrings("de", "home"))("title", { name: "Ada" })).toBe("Hallo Ada");
+    const manifests = seen.filter((s) => s.path.endsWith("/manifest.json"));
+    expect(manifests[2]?.headers).toBeUndefined();
+    expect(manifests[2]?.rev).toBeNull();
   });
 
   it("uses the edge's compiled file when it has one", async () => {

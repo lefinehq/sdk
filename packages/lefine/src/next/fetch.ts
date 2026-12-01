@@ -8,6 +8,7 @@
 // for 60 s (the edge's own max-age). The body is kept as text: the loader checks its sha256.
 
 import { unstable_cache } from "next/cache";
+import { isUnpublished } from "../manifest-request.js";
 import { TAG } from "./revalidate.js";
 
 interface Got {
@@ -77,6 +78,7 @@ export function createNextFetch(tag: string, name: string): typeof fetch {
             manifests.set(key, { ...got, etag: got.etag, revision });
             if (manifests.size > MAX_MANIFESTS) manifests.delete(manifests.keys().next().value!);
           }
+          if (got.status === 404 && await isUnpublished(got.status, () => JSON.parse(got.body))) manifests.delete(key);
           return got;
         },
         [name, "manifest"],

@@ -7,3 +7,13 @@ export function manifestUrl(base: string, runtime: string, revision?: number): s
 export function sdkRuntime(): "js" | "react-native" {
   return globalThis.navigator?.product === "ReactNative" ? "react-native" : "js";
 }
+
+export async function isUnpublished(status: number, readJson: () => unknown): Promise<boolean> {
+  if (status !== 404) return false;
+  try {
+    const body = await readJson() as { error?: unknown } | null;
+    return body?.error === "unpublished";
+  } catch {
+    return false;
+  }
+}
