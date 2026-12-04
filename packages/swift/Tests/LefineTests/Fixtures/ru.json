@@ -1,0 +1,1 @@
+{"Localizable":{"Hello":"Привет","Welcome, %@":"Добро пожаловать, %@","%lld files":"{count, plural, =0 {Нет файлов} one {%lld файл} few {%lld файла} many {%lld файлов} other {%lld файла}}","%lld words in %@":"{count, plural, one {# слово в %2$@} few {# слова в %2$@} many {# слов в %2$@} other {# слова в %2$@}}"},"Keyboard":{"Space":"Пробел"}}

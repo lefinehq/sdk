@@ -1,18 +1,21 @@
 import CryptoKit
 import Foundation
+import Observation
 
 /// The version this source reports to the edge (`?sdk=swift/<version>`).
 public let lefineSDKVersion = "0.1.0"
 
 /// What one `refresh` did.
 public enum LefineRefreshResult: Equatable, Sendable {
-    /// At least one locale changed: new verified texts are on disk and in memory.
-    case updated(locales: [String])
-    /// The edge said nothing changed (304), or the files we hold are the live ones.
+    /// The active locale changed: new verified texts are on disk and in memory.
+    case updated(locale: String)
+    /// The edge said nothing changed (304), or the file we hold is the live one.
     case unchanged
-    /// The app was taken offline in Lefine. Cached copies were dropped; lookups use the bundled files.
+    /// The app was taken offline in Lefine. Cached copies were dropped; lookups use the fallback bundle.
     case unpublished
-    /// No network, an edge error, or a download that failed its checks. The last verified copies stay in use.
+    /// Not asked: an app extension (only the app fetches), or the 15-minute throttle / failure back-off.
+    case skipped(String)
+    /// No network, an edge error, or a download that failed its checks. The last verified copy stays in use.
     case failed(String)
 }
 
@@ -20,125 +23,203 @@ public enum LefineRefreshResult: Equatable, Sendable {
 public struct LefineConfig: Sendable {
     /// The app's id in Lefine (`app_...`).
     public var appId: String
-    /// Used when the asked locale has no text: the app's source language. The manifest's value wins once known.
-    public var sourceLocale: String
-    /// An App Group id shared by the app and its extensions, so they read one cache. Nil: the process's Caches folder.
+    /// An App Group shared by the app and its extensions. The app writes the cache there; extensions only read it.
+    /// Nil: the process's own Caches folder (an extension then sees nothing the app fetched).
     public var appGroup: String?
-    /// Where the bundled fallback files are: `<bundledPrefix><locale>.json`, e.g. `lefine-en.json`.
-    public var bundle: Bundle
-    public var bundledPrefix: String
+    /// Where a miss is looked up: the app's own compiled `Localizable.xcstrings`.
+    public var fallbackBundle: Bundle
     public var cdn: URL
     /// Overrides the cache folder (tests). Nil: from `appGroup`.
     public var cacheDirectory: URL?
+    /// Nil: fetch only in the app, never in an `.appex`. Set to force either way (tests).
+    public var canFetch: Bool?
     public var timeout: TimeInterval
+    /// The least time between two manifest checks. `refresh(force: true)` ignores it.
+    public var throttle: TimeInterval
 
-    public init(appId: String, sourceLocale: String = "en", appGroup: String? = nil, bundle: Bundle = .main,
-                bundledPrefix: String = "lefine-", cdn: URL = URL(string: "https://cdn.lefine.ai")!,
-                cacheDirectory: URL? = nil, timeout: TimeInterval = 10) {
+    public init(appId: String, appGroup: String? = nil, fallbackBundle: Bundle = .main,
+                cdn: URL = URL(string: "https://cdn.lefine.ai")!, cacheDirectory: URL? = nil,
+                canFetch: Bool? = nil, timeout: TimeInterval = 10, throttle: TimeInterval = 15 * 60) {
         self.appId = appId
-        self.sourceLocale = sourceLocale
         self.appGroup = appGroup
-        self.bundle = bundle
-        self.bundledPrefix = bundledPrefix
+        self.fallbackBundle = fallbackBundle
         self.cdn = cdn
         self.cacheDirectory = cacheDirectory
+        self.canFetch = canFetch
         self.timeout = timeout
+        self.throttle = throttle
     }
 }
 
-/// Texts from the Lefine edge for one app. Lookups are synchronous and never touch the network: memory, then the
-/// last verified copy on disk, then the bundled file. `refresh` is the only network call; call it at launch and when
-/// the app comes to the foreground. A keyboard extension without Full Access has no network: lookups still work.
-public final class LefineClient: @unchecked Sendable {
+/// Texts from the Lefine edge for one app. Lookups are synchronous and never touch the network: the verified copy
+/// from the edge (in the App Group), then the fallback bundle (`Bundle.main`'s compiled String Catalog), then the key.
+/// No swizzling: lookups go through this store, or through `bundle()` with Apple's own APIs.
+///
+/// SwiftUI views that read it (`Text(lefine:)`) render again when a new release lands or `locale` changes.
+@MainActor
+@Observable
+public final class LefineStore {
     public let config: LefineConfig
-    private let cache: DiskCache
-    private let session: URLSession
-    private let lock = NSLock()
-    /// Parsed texts per locale. `nil` value = looked for and not found, so a miss is not read from disk again.
-    private var remote: [String: Texts?] = [:]
-    private var bundled: [String: Texts?] = [:]
-    private var source: String?
-    private var refreshing: Task<LefineRefreshResult, Never>?
+    /// The locale lookups use. Defaults to the user's first preferred language; set it for an in-app language picker.
+    public var locale: String
+    /// Goes up by one each time the texts in memory change.
+    public private(set) var generation = 0
 
-    public init(_ config: LefineConfig, session: URLSession = .shared) {
+    @ObservationIgnored private let cache: DiskCache
+    @ObservationIgnored private let session: URLSession
+    @ObservationIgnored private var remote: [String: Texts?] = [:]
+    @ObservationIgnored private var source: String?
+    @ObservationIgnored private var running: Task<LefineRefreshResult, Never>?
+    @ObservationIgnored private var lastCheck: Date?
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var listeners: [UUID: AsyncStream<LefineRefreshResult>.Continuation] = [:]
+
+    public init(_ config: LefineConfig, locale: String? = nil, session: URLSession = .shared) {
         precondition(matches(appIdPattern, config.appId), "Lefine: appId must be the app's id (app_...)")
         self.config = config
         self.session = session
+        self.locale = locale ?? Locale.preferredLanguages.first ?? "en"
         self.cache = DiskCache(directory: config.cacheDirectory ?? DiskCache.directory(appId: config.appId, appGroup: config.appGroup))
     }
 
     // MARK: Lookup
 
-    /// The text for `key` in `locale`, or nil. Tries `pt-br`, then `pt`, then the source language.
-    public func text(_ key: String, locale: String) -> String? {
-        for loc in lookupChain(locale) {
-            if let s = remoteTexts(loc)?.text(key) ?? bundledTexts(loc)?.text(key) { return s }
+    /// The text for (table, key), with Apple placeholders filled from `args` (`%@`, `%lld`, `%1$@`).
+    public func string(_ key: String, table: String = "Localizable", locale: String? = nil, _ args: CVarArg...) -> String {
+        resolve(key, table: table, locale: locale ?? self.locale, count: nil, args: args)
+    }
+
+    /// A plural text for `count`: an ICU `{count, plural, ...}` from the edge, or the bundle's `.stringsdict` form.
+    /// `count` is the first format argument, so `%lld` in the chosen form is the count; `args` follow it.
+    public func string(_ key: String, table: String = "Localizable", count: Int, locale: String? = nil, _ args: CVarArg...) -> String {
+        resolve(key, table: table, locale: locale ?? self.locale, count: count, args: args)
+    }
+
+    /// The raw text from the edge's copy, unformatted, or nil (then the fallback bundle applies).
+    public func remoteText(_ key: String, table: String = "Localizable", locale: String? = nil) -> String? {
+        _ = generation
+        for loc in chain(locale ?? self.locale) {
+            if let s = remoteTexts(loc)?.text(key, table: table) { return s }
         }
         return nil
     }
 
-    /// The text for `key`, with `{name}` placeholders filled. An unknown key returns the key itself.
-    public func string(_ key: String, locale: String, _ args: [String: String] = [:]) -> String {
-        interpolate(text(key, locale: locale) ?? key, args)
+    func resolve(_ key: String, table: String, locale: String, count: Int?, args: [CVarArg]) -> String {
+        let loc = cdnLocale(locale)
+        let formatArgs: [CVarArg] = (count.map { [$0] } ?? []) + args
+        var text: String
+        if let remote = remoteText(key, table: table, locale: loc) {
+            text = remote
+            if let count, ICU.hasPlural(text) { text = ICU.resolvePlurals(text, count: count, locale: loc) }
+        } else {
+            text = fallbackText(key, table: table, locale: loc) ?? key
+        }
+        return formatArgs.isEmpty ? text : String(format: text, locale: Locale(identifier: loc), arguments: formatArgs)
     }
 
-    private func lookupChain(_ locale: String) -> [String] {
-        let source = sourceLocale()
-        var chain = localeChain(locale)
-        for l in localeChain(source) where !chain.contains(l) { chain.append(l) }
+    /// `Bundle.main`'s compiled catalog: the `.lproj` for the locale chain, then the bundle's own development language.
+    private func fallbackText(_ key: String, table: String, locale: String) -> String? {
+        let bundle = config.fallbackBundle
+        let miss = "\u{1}lefine-miss\u{1}"
+        let byLower = Dictionary(bundle.localizations.map { (cdnLocale($0), $0) }, uniquingKeysWith: { a, _ in a })
+        for loc in chain(locale) {
+            guard let name = byLower[loc], let path = bundle.path(forResource: name, ofType: "lproj"), let lproj = Bundle(path: path) else { continue }
+            let s = lproj.localizedString(forKey: key, value: miss, table: table)
+            if s != miss { return s }
+        }
+        let s = bundle.localizedString(forKey: key, value: miss, table: table)
+        return s == miss ? nil : s
+    }
+
+    /// Exact, language+script, language (script-aware), then the app's source language.
+    private func chain(_ locale: String) -> [String] {
+        var out = localeChain(locale)
+        for l in localeChain(sourceLocale()) where !out.contains(l) { out.append(l) }
         // A locale becomes a file name: only `en`, `pt-br`, ... (never `../x`).
-        return chain.filter { matches(localePattern, $0) }
+        return out.filter { matches(localePattern, $0) }
     }
 
     private func sourceLocale() -> String {
-        lock.lock(); defer { lock.unlock() }
         if let source { return source }
-        let s = cdnLocale(cache.readManifestSource() ?? config.sourceLocale)
+        let s = cdnLocale(cache.readManifest()?.manifest?.sourceLanguage ?? config.fallbackBundle.developmentLocalization ?? "en")
         source = s
         return s
     }
 
-    /// Forgets what is in memory, so the next lookup reads the disk again: for an extension after the app refreshed.
-    public func reload() {
-        lock.withLock { remote.removeAll(); source = nil }
-    }
-
     private func remoteTexts(_ locale: String) -> Texts? {
-        lock.lock(); defer { lock.unlock() }
         if let hit = remote[locale] { return hit }
         let texts = cache.readLocale(locale).flatMap { Texts(json: $0.data) }
         remote[locale] = .some(texts)
         return texts
     }
 
-    private func bundledTexts(_ locale: String) -> Texts? {
-        lock.lock(); defer { lock.unlock() }
-        if let hit = bundled[locale] { return hit }
-        let url = config.bundle.url(forResource: config.bundledPrefix + locale, withExtension: "json")
-        let texts = url.flatMap { try? Data(contentsOf: $0) }.flatMap { Texts(json: $0) }
-        bundled[locale] = .some(texts)
-        return texts
+    // MARK: Apple APIs
+
+    /// A `.lproj` bundle with the edge's texts for `locale` (default: `self.locale`), for Apple's own APIs:
+    /// `Text("Hello", bundle: store.bundle())`, `String(localized: "Hello", bundle: store.bundle())`.
+    /// `fallbackBundle` before the app has fetched a release. Each release is its own folder, because a `Bundle`
+    /// never re-reads a file it has loaded (spike, 2026-12-05).
+    public func bundle(locale: String? = nil) -> Bundle {
+        _ = generation
+        for loc in chain(locale ?? self.locale) {
+            guard let saved = cache.readLocale(loc) else { continue }
+            let url = BundleWriter.lprojURL(cache: cache.directory, locale: loc, stamp: saved.stamp)
+            if let b = Bundle(url: url) { return b }
+        }
+        return config.fallbackBundle
     }
 
-    // MARK: Refresh
+    // MARK: Updates
 
-    /// Asks the edge for the manifest (If-None-Match), then downloads each asked locale whose release changed, checks
-    /// its sha256 and key count, and saves it. Never throws: a failure keeps the last verified copies. Calls made while
-    /// one runs wait for it.
-    @discardableResult
-    public func refresh(locales: [String]) async -> LefineRefreshResult {
-        let task: Task<LefineRefreshResult, Never> = lock.withLock {
-            if let running = refreshing { return running }
-            let t = Task { await self.runRefresh(locales.map(cdnLocale).filter { matches(localePattern, $0) }) }
-            refreshing = t
-            return t
+    /// Each refresh result that changed the texts, for non-UI code. Views re-render through observation instead.
+    public func updates() -> AsyncStream<LefineRefreshResult> {
+        AsyncStream { continuation in
+            let id = UUID()
+            listeners[id] = continuation
+            continuation.onTermination = { [weak self] _ in Task { @MainActor in self?.listeners[id] = nil } }
         }
+    }
+
+    /// Forgets what is in memory so the next lookup reads the cache again: for an extension, on each appearance, to
+    /// pick up a release the app fetched meanwhile.
+    public func reload() {
+        remote.removeAll()
+        source = nil
+        generation += 1
+    }
+
+    // MARK: Refresh (the app only)
+
+    private var fetchAllowed: Bool {
+        config.canFetch ?? (Bundle.main.bundleURL.pathExtension != "appex")
+    }
+
+    /// Asks the edge for the manifest (If-None-Match), then downloads the active locale if its release changed,
+    /// checks its sha256 and key count, and swaps it in. At most every `throttle` seconds unless `force`; backs off
+    /// after failures. Never throws: a failure keeps the last verified copy. Extensions never fetch.
+    @discardableResult
+    public func refresh(force: Bool = false) async -> LefineRefreshResult {
+        guard fetchAllowed else { return .skipped("app extensions read the cache; only the app fetches") }
+        if let running { return await running.value }
+        if !force, let last = lastCheck {
+            let wait = failures == 0 ? config.throttle : min(config.throttle, 30 * pow(2, Double(failures - 1)))
+            let since = Date().timeIntervalSince(last)
+            if since < wait { return .skipped("checked \(Int(since))s ago") }
+        }
+        let task = Task { await self.runRefresh() }
+        running = task
         let result = await task.value
-        lock.withLock { if refreshing == task { refreshing = nil } }
+        running = nil
+        lastCheck = Date()
+        if case .failed = result { failures += 1 } else { failures = 0 }
+        switch result {
+        case .updated, .unpublished: for l in listeners.values { l.yield(result) }
+        default: break
+        }
         return result
     }
 
-    private func runRefresh(_ locales: [String]) async -> LefineRefreshResult {
+    private func runRefresh() async -> LefineRefreshResult {
         let saved = cache.readManifest()
         var request = URLRequest(url: manifestURL(revision: saved?.manifest?.revision), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: config.timeout)
         if let etag = saved?.etag, saved?.manifest != nil { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
@@ -146,23 +227,23 @@ public final class LefineClient: @unchecked Sendable {
         let manifest: Manifest
         do {
             let (data, response) = try await session.data(for: request)
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let http = response as? HTTPURLResponse
+            let status = http?.statusCode ?? 0
             if status == 304, let held = saved?.manifest {
                 manifest = held
             } else if status == 404, isUnpublished(data) {
                 cache.removeLocales()
                 cache.writeManifest(.init(manifest: nil, etag: nil, unpublished: true))
-                lock.withLock { remote.removeAll() }
+                reload()
                 return .unpublished
             } else if status == 200 {
                 guard let fresh = try? JSONDecoder().decode(Manifest.self, from: data) else { return .failed("the manifest is not valid JSON") }
-                if let have = saved?.manifest?.revision, let got = fresh.revision, got < have {
-                    manifest = saved!.manifest! // An older copy from a cache on the way: keep ours.
+                if let held = saved?.manifest, let have = held.revision, let got = fresh.revision, got < have {
+                    manifest = held // An older copy from a cache on the way: keep ours.
                 } else {
                     manifest = fresh
-                    let etag = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag")
-                    cache.writeManifest(.init(manifest: fresh, etag: etag, unpublished: nil))
-                    lock.withLock { source = nil }
+                    cache.writeManifest(.init(manifest: fresh, etag: http?.value(forHTTPHeaderField: "ETag"), unpublished: nil))
+                    source = nil
                 }
             } else {
                 return .failed("manifest \(status)")
@@ -171,36 +252,34 @@ public final class LefineClient: @unchecked Sendable {
             return .failed(error.localizedDescription)
         }
 
-        var updated: [String] = []
-        var failure: String?
-        for locale in locales {
-            guard let entry = manifest.files?[locale] else { continue } // Not a language of this app.
-            guard let version = entry.version, matches(versionPattern, version), let sha = entry.sha256, let keyCount = entry.keyCount else {
-                failure = "\(locale): the manifest entry is incomplete"; continue
-            }
-            let stamp = "\(version):\(sha)"
-            if cache.readLocale(locale)?.stamp == stamp { continue }
-            do {
-                let req = URLRequest(url: fileURL(version: version, locale: locale), timeoutInterval: config.timeout)
-                let (data, response) = try await session.data(for: req)
-                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-                guard status == 200 else { failure = "\(locale): \(status)"; continue }
-                guard sha256Hex(data) == sha.lowercased() else { failure = "\(locale): sha256 does not match"; continue }
-                guard let texts = Texts(json: data), texts.keyCount == keyCount, keyCount > 0 else { failure = "\(locale): key count does not match"; continue }
-                cache.writeLocale(locale, data: data, stamp: stamp)
-                lock.withLock { remote[locale] = .some(texts) }
-                updated.append(locale)
-            } catch {
-                failure = "\(locale): \(error.localizedDescription)"
-            }
+        // Only the active locale: the first of its chain the app has. The rest come from the fallback bundle.
+        guard let locale = chain(self.locale).first(where: { manifest.files?[$0] != nil }), let entry = manifest.files?[locale] else { return .unchanged }
+        guard let version = entry.version, matches(versionPattern, version), let sha = entry.sha256, let keyCount = entry.keyCount else {
+            return .failed("\(locale): the manifest entry is incomplete")
         }
-        if !updated.isEmpty { return .updated(locales: updated) }
-        if let failure { return .failed(failure) }
-        return .unchanged
+        let stamp = "\(version):\(sha)"
+        if cache.readLocale(locale)?.stamp == stamp { return .unchanged }
+        do {
+            let req = URLRequest(url: fileURL(version: version, locale: locale), timeoutInterval: config.timeout)
+            let (data, response) = try await session.data(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard status == 200 else { return .failed("\(locale): \(status)") }
+            guard sha256Hex(data) == sha.lowercased() else { return .failed("\(locale): sha256 does not match") }
+            guard let texts = Texts(json: data), keyCount > 0, texts.keyCount == keyCount else { return .failed("\(locale): key count does not match") }
+            // Validate, write the bundle, then swap: a reader sees the old release or the new one, never half.
+            try BundleWriter.write(cache: cache.directory, locale: locale, stamp: stamp, texts: texts, fallback: nil)
+            cache.writeLocale(locale, data: data, stamp: stamp)
+            BundleWriter.prune(cache: cache.directory, locale: locale, keep: stamp)
+            remote[locale] = .some(texts)
+            generation += 1
+            return .updated(locale: locale)
+        } catch {
+            return .failed("\(locale): \(error.localizedDescription)")
+        }
     }
 
     /// `{cdn}/{appId}/manifest.json?sdk=swift/0.1.0&env=ios&rev=3`: the query the edge counts per SDK and platform.
-    func manifestURL(revision: Int?) -> URL {
+    nonisolated func manifestURL(revision: Int?) -> URL {
         var c = URLComponents(url: config.cdn.appendingPathComponent(config.appId).appendingPathComponent("manifest.json"), resolvingAgainstBaseURL: false)!
         var q = [URLQueryItem(name: "sdk", value: "swift/\(lefineSDKVersion)"), URLQueryItem(name: "env", value: platformEnv)]
         if let revision { q.append(URLQueryItem(name: "rev", value: String(revision))) }
@@ -209,7 +288,7 @@ public final class LefineClient: @unchecked Sendable {
     }
 
     /// The immutable versioned file, built here (never taken from the manifest's url).
-    func fileURL(version: String, locale: String) -> URL {
+    nonisolated func fileURL(version: String, locale: String) -> URL {
         config.cdn.appendingPathComponent(config.appId).appendingPathComponent("v").appendingPathComponent(version)
             .appendingPathComponent(locale).appendingPathComponent("translations.json")
     }
@@ -231,33 +310,27 @@ private func sha256Hex(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
-extension DiskCache {
-    func readManifestSource() -> String? { readManifest()?.manifest?.sourceLanguage }
-}
+// MARK: - Shared store
 
-// MARK: - Shared instance
-
-/// One app per process: `Lefine.configure(...)` once, then `Lefine.string("key", locale: "tr")` anywhere.
+/// One app per process: `Lefine.configure(...)` once at launch, then `Text(lefine: "key")` or `Lefine.string(...)`.
+@MainActor
 public enum Lefine {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var _shared: LefineClient?
-
-    public static var shared: LefineClient? { lock.withLock { _shared } }
+    public private(set) static var store: LefineStore?
 
     @discardableResult
-    public static func configure(_ config: LefineConfig, session: URLSession = .shared) -> LefineClient {
-        let client = LefineClient(config, session: session)
-        lock.withLock { _shared = client }
-        return client
+    public static func configure(_ config: LefineConfig, locale: String? = nil, session: URLSession = .shared) -> LefineStore {
+        let s = LefineStore(config, locale: locale, session: session)
+        store = s
+        return s
     }
 
-    /// The text, or the key itself when it is unknown or `configure` was not called.
-    public static func string(_ key: String, locale: String, _ args: [String: String] = [:]) -> String {
-        shared?.string(key, locale: locale, args) ?? interpolate(key, args)
+    /// The text; before `configure`, `Bundle.main`'s, else the key.
+    public static func string(_ key: String, table: String = "Localizable", _ args: CVarArg...) -> String {
+        if let store { return store.resolve(key, table: table, locale: store.locale, count: nil, args: args) }
+        let s = Bundle.main.localizedString(forKey: key, value: key, table: table)
+        return args.isEmpty ? s : String(format: s, arguments: args)
     }
 
-    @discardableResult
-    public static func refresh(locales: [String]) async -> LefineRefreshResult {
-        await shared?.refresh(locales: locales) ?? .failed("Lefine.configure was not called")
-    }
+    /// The bundle for Apple's APIs (`Text("Hello", bundle: Lefine.bundle)`); `Bundle.main` before `configure`.
+    public static var bundle: Bundle { store?.bundle() ?? .main }
 }

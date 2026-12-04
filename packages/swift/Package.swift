@@ -4,12 +4,13 @@ import PackageDescription
 
 let package = Package(
     name: "Lefine",
-    platforms: [.iOS(.v15), .macOS(.v12)],
+    defaultLocalization: "en",
+    platforms: [.iOS(.v17), .macOS(.v14)],
     products: [
         .library(name: "Lefine", targets: ["Lefine"]),
     ],
     targets: [
         .target(name: "Lefine"),
-        .testTarget(name: "LefineTests", dependencies: ["Lefine"], resources: [.process("Resources")]),
+        .testTarget(name: "LefineTests", dependencies: ["Lefine"], resources: [.process("Localized"), .copy("Fixtures")]),
     ]
 )

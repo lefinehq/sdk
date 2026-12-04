@@ -1,0 +1,3 @@
+"Hello" = "Hello (bundle)";
+"Only in bundle" = "Bundle only";
+"Welcome, %@" = "Welcome, %@ (bundle)";

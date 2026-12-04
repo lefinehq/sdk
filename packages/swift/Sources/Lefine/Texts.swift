@@ -1,6 +1,7 @@
 import Foundation
 
-/// One locale's file as served: `{ namespace: { key: text } }`, any depth. Keys are read as dot paths (`blog.readMore`).
+/// One locale's file as served: `{ table: { key: value } }`. A table is a String Catalog table (`Localizable`, ...);
+/// a value is a text: Apple placeholders (`%@`, `%lld`, `%1$@`) as written, plurals as ICU `{count, plural, ...}`.
 struct Texts {
     let tree: [String: Any]
 
@@ -9,16 +10,23 @@ struct Texts {
         self.tree = tree
     }
 
-    /// The text at `key`: the literal key first (a flat file), then the dot path.
-    func text(_ key: String) -> String? {
-        if let s = tree[key] as? String { return s }
-        var node: Any = tree
+    /// The raw value of (table, key): the literal key first (catalog keys are sentences with dots), then a dot path
+    /// inside the table (nested Lefine namespaces).
+    func text(_ key: String, table: String) -> String? { value(key, table: table) as? String }
+
+    private func value(_ key: String, table: String) -> Any? {
+        guard let t = tree[table] as? [String: Any] else { return nil }
+        if let v = t[key] { return v }
+        var node: Any = t
         for part in key.split(separator: ".", omittingEmptySubsequences: false) {
             guard let dict = node as? [String: Any], let next = dict[String(part)] else { return nil }
             node = next
         }
-        return node as? String
+        return node
     }
+
+    /// Every (key, value) of every table, for writing a `.lproj` bundle.
+    var tables: [String: [String: Any]] { tree.compactMapValues { $0 as? [String: Any] } }
 
     /// Leaf count, the way the manifest's `keyCount` counts (the JS loader's countKeys).
     var keyCount: Int { Texts.count(tree) }

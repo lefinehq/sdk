@@ -25,11 +25,30 @@ func cdnLocale(_ locale: String) -> String {
     locale.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "_", with: "-").lowercased()
 }
 
-/// `pt-br` → [`pt-br`, `pt`]: the locale, then its language.
+/// The script a language is written in when none is named. Only languages written in more than one script.
+private let defaultScript: [String: String] = [
+    "zh": "hans", "sr": "cyrl", "uz": "latn", "az": "latn", "bs": "latn", "pa": "guru", "mn": "cyrl",
+    "kk": "cyrl", "ha": "latn", "ks": "arab", "sd": "arab", "ms": "latn", "ff": "latn", "shi": "tfng", "vai": "vaii",
+]
+/// Regions whose Chinese is Traditional.
+private let hantRegions: Set<String> = ["tw", "hk", "mo"]
+
+/// The lookup order for a locale, script-aware: exact, then language+script, then language — but only when the bare
+/// language is written in the same script. `zh-hant-tw` → [`zh-hant-tw`, `zh-hant`] (never `zh`, which is Simplified);
+/// `zh-tw` → [`zh-tw`, `zh-hant`]; `pt-br` → [`pt-br`, `pt`]; `sr-latn` → [`sr-latn`]. The source language is added by
+/// the caller.
 func localeChain(_ locale: String) -> [String] {
-    let l = cdnLocale(locale)
-    guard let dash = l.firstIndex(of: "-") else { return [l] }
-    return [l, String(l[..<dash])]
+    let parts = cdnLocale(locale).split(separator: "-").map(String.init)
+    guard let language = parts.first else { return [] }
+    let named = parts.dropFirst().first { $0.count == 4 }
+    let region = parts.dropFirst().first { $0.count == 2 || ($0.count == 3 && $0.allSatisfy(\.isNumber)) }
+    let script = named ?? (language == "zh" && region.map(hantRegions.contains) == true ? "hant" : nil)
+
+    var chain = [parts.joined(separator: "-")]
+    func add(_ l: String) { if !chain.contains(l) { chain.append(l) } }
+    if let script { add("\(language)-\(script)") }
+    if script == nil || defaultScript[language] == nil || script == defaultScript[language] { add(language) }
+    return chain
 }
 
 let appIdPattern = try! NSRegularExpression(pattern: "^app_[a-z0-9]{3,64}$")
