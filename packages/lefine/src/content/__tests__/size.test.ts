@@ -8,9 +8,10 @@ import { describe, expect, it } from "vitest";
 
 /**
  * What an app pays for each entry: minified with bun, gzip level 9. The limits sit about 25% above the size on
- * 2026-10-26 (index 3878 B), so a real jump fails here before it ships.
+ * 2026-10-26 (index 3878 B), so a real jump fails here before it ships. 2026-12-02: +~140 B for the manifest's
+ * sdk/env/rev signal and the "unpublished" handling (lefine#178), measured at 5357 B.
  */
-const LIMITS = { index: 5 * 1024 } as const;
+const LIMITS = { index: 5504 } as const;
 
 function gzipSize(entry: keyof typeof LIMITS): number {
   const dir = mkdtempSync(join(tmpdir(), "lefine-content-size-"));

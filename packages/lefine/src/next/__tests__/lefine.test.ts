@@ -23,6 +23,7 @@ vi.mock("next/cache", () => ({
   },
 }));
 const { createLefine } = await import("../index.js");
+const { createNextFetch } = await import("../fetch.js");
 const { compileMessages } = await import("../../strings/compile.js");
 const { flightRender } = await import("./flight.js");
 
@@ -38,11 +39,14 @@ let n = 0;
 /** A Lefine edge for one app id; `ir` serves messages.ir.json too. Records each request's Next cache options. */
 function edge(ir = false, extra: Partial<Parameters<typeof createLefine>[0]> = {}) {
   const app = `${APP.slice(0, -2)}${String(++n).padStart(2, "0")}`; // a fresh app per test: the loader caches per app
-  const seen: Array<{ path: string; next: unknown; headers?: Record<string, string> }> = [];
+  let manifestError: string | undefined;
+  const seen: Array<{ path: string; sdk: string | null; env: string | null; rev: string | null; next: unknown; headers?: Record<string, string> }> = [];
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit & { next?: unknown }) => {
-    const path = new URL(String(input)).pathname;
-    seen.push({ path, next: init?.next, headers: init?.headers as Record<string, string> });
+    const { pathname: path, searchParams } = new URL(String(input));
+    seen.push({ path, sdk: searchParams.get("sdk"), env: searchParams.get("env"), rev: searchParams.get("rev"), next: init?.next, headers: init?.headers as Record<string, string> });
     if (path === `/${app}/manifest.json`) {
+      if (manifestError) return new Response(manifestError, { status: 404 });
+      if (new Headers(init?.headers).get("If-None-Match") === '"m1"') return new Response(null, { status: 304 });
       const files = Object.fromEntries(Object.entries(TEXTS).map(([lc, body]) => [lc, { version: V, sha256: sha(body), keyCount: 3, ...(ir ? { ir: true } : {}) }]));
       return Response.json({ schema: 2, revision: 1, languages: [{ code: "en" }, { code: "de" }], files }, { headers: { etag: '"m1"' } });
     }
@@ -51,7 +55,7 @@ function edge(ir = false, extra: Partial<Parameters<typeof createLefine>[0]> = {
     if (m && ir) return Response.json({ format: 1, sha256: sha(TEXTS[m[1]!]!), messages: { ...compileMessages(JSON.parse(TEXTS[m[1]!]!)), home: { title: "from IR" } } });
     return new Response("{}", { status: 404 });
   }) as typeof fetch;
-  return { lefine: createLefine({ project: app, locales: ["en", "de"], defaultLocale: "en", cdn: "https://cdn.test", ...extra }), seen };
+  return { lefine: createLefine({ project: app, locales: ["en", "de"], defaultLocale: "en", cdn: "https://cdn.test", ...extra }), seen, setManifestError: (body?: string) => { manifestError = body; } };
 }
 
 const realFetch = globalThis.fetch;
@@ -68,20 +72,60 @@ describe("createLefine", () => {
     expect(seen.map((s) => s.path.split("/").pop())).toEqual(["manifest.json", "translations.json"]);
     // Through unstable_cache (Cache Components ignore fetch's own cache options): the manifest kept 60 s, a
     // versioned file until a webhook, both tagged for it.
+    expect(seen[0]?.sdk).toMatch(/^next\//);
+    expect(seen[1]?.sdk).toBeNull();
+    expect(seen.map((s) => s.env)).toEqual(["server", null]);
     expect(caches.map((c) => c.options)).toEqual([
       { tags: ["lefine-strings"], revalidate: false },
+      { tags: ["lefine-strings"], revalidate: 60 },
       { tags: ["lefine-strings"], revalidate: 60 },
     ]);
     for (const s of seen) expect(s.next).toBeUndefined();
   });
 
-  it("under Next's cache the manifest is asked once and without If-None-Match (audit, unverified point 1)", async () => {
+  it("revalidates after Next cache expiry and reuses the body on 304", async () => {
     const { lefine, seen } = edge();
     await lefine.getStrings("de", "home");
     await lefine.getStrings("de", "home");
     const manifests = seen.filter((s) => s.path.endsWith("/manifest.json"));
     expect(manifests.length).toBe(1);
-    for (const m of manifests) expect(Object.keys(m.headers ?? {}).map((h) => h.toLowerCase())).not.toContain("if-none-match");
+    expect(manifests[0]?.headers).toBeUndefined();
+
+    store.clear();
+    const t = await lefine.getStrings("de", "home");
+    expect(t("title", { name: "Ada" })).toBe("Hallo Ada");
+    const refreshed = seen.filter((s) => s.path.endsWith("/manifest.json"));
+    expect(refreshed).toHaveLength(2);
+    expect(refreshed.map((s) => s.env)).toEqual(["server", "server"]);
+    expect(refreshed[1]?.headers).toEqual({ "If-None-Match": '"m1"' });
+    expect(refreshed[1]?.rev).toBe("1");
+  });
+
+  it("shares the Next manifest cache across revisions in the same environment", async () => {
+    const fetch = vi.fn(async () => Response.json({ revision: 7 }));
+    globalThis.fetch = fetch;
+    const cachedFetch = createNextFetch("test", "manifest-cache-env");
+    const url = "https://cdn.test/app/manifest.json?sdk=next%2F0.12.0&env=server";
+
+    await cachedFetch(`${url}&rev=6`);
+    await cachedFetch(`${url}&rev=7`);
+
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`${url}&rev=6`, undefined);
+  });
+
+  it("clears the conditional entry on unpublish and falls back to the key", async () => {
+    const { lefine, seen, setManifestError } = edge();
+    expect((await lefine.getStrings("de", "home"))("title", { name: "Ada" })).toBe("Hallo Ada");
+    setManifestError('{"error":"unpublished","revision":2}');
+    store.clear();
+    expect((await lefine.getStrings("de", "home"))("title")).toBe("home.title");
+
+    setManifestError();
+    store.clear();
+    expect((await lefine.getStrings("de", "home"))("title", { name: "Ada" })).toBe("Hallo Ada");
+    const manifests = seen.filter((s) => s.path.endsWith("/manifest.json"));
+    expect(manifests[2]?.headers).toBeUndefined();
+    expect(manifests[2]?.rev).toBeNull();
   });
 
   it("uses the edge's compiled file when it has one", async () => {

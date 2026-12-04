@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { manifestUrl, sdkRuntime } from "../../manifest-request.js";
+import { SDK_VERSION } from "../../version.js";
 import { compileMessages } from "../compile.js";
 import { createStringsLoader, EdgeUnreachableError } from "../loader.js";
 
@@ -14,6 +16,7 @@ function edge() {
   let manifest: object = {};
   let etag = '"m1"';
   let down = false;
+  let manifestError: string | undefined;
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const ifNoneMatch = (init?.headers as Record<string, string>)?.["If-None-Match"];
@@ -21,6 +24,7 @@ function edge() {
     if (down) throw new Error("offline");
     const path = new URL(url).pathname;
     if (path.endsWith("/manifest.json")) {
+      if (manifestError) return new Response(manifestError, { status: 404 });
       if (ifNoneMatch === etag) return new Response(null, { status: 304 });
       return new Response(JSON.stringify(manifest), { headers: { etag } });
     }
@@ -35,6 +39,7 @@ function edge() {
       manifest = m;
       etag = e;
     },
+    setManifestError: (body?: string) => { manifestError = body; },
     setDown: (d: boolean) => {
       down = d;
     },
@@ -63,6 +68,44 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("manifest environment telemetry", () => {
+  const node = { versions: { node: "24.0.0" }, env: {} };
+
+  it.each<{ name: string; globals: Record<string, unknown>; env: string; runtime?: string }>([
+    { name: "browser", globals: { window: {}, document: {} }, env: "browser" },
+    { name: "React Native with browser shims", globals: { navigator: { product: "ReactNative" }, window: {}, document: {} }, env: "rn", runtime: "react-native" },
+    { name: "SSR with a window shim", globals: { window: {}, process: node }, env: "server" },
+    { name: "Next.js Edge", globals: { process: { env: { NEXT_RUNTIME: "edge" } } }, env: "edge" },
+    { name: "Vercel Edge", globals: { EdgeRuntime: "edge-runtime" }, env: "edge" },
+    { name: "Cloudflare Workers with Node compatibility", globals: { navigator: { userAgent: "Cloudflare-Workers" }, process: node }, env: "edge" },
+    { name: "Deno with Node compatibility", globals: { Deno: {}, process: node }, env: "edge" },
+    { name: "Bun", globals: { Bun: {}, process: { env: { NEXT_RUNTIME: "edge" } } }, env: "server" },
+    { name: "Node.js", globals: { process: node }, env: "server" },
+    { name: "Next.js Node.js", globals: { process: { env: { NEXT_RUNTIME: "nodejs" } } }, env: "server" },
+    { name: "missing globals", globals: {}, env: "server" },
+    {
+      name: "blocked navigator properties",
+      globals: { navigator: {
+        get product() { throw new Error("blocked"); },
+        get userAgent() { throw new Error("blocked"); },
+      } },
+      env: "server",
+    },
+  ])("sets env and keeps the parameter order in $name", ({ globals, env, runtime = "js" }) => {
+    const base = "https://cdn.test/app";
+    let url: string;
+    try {
+      for (const key of ["window", "document", "navigator", "process", "Bun", "Deno", "EdgeRuntime"]) {
+        vi.stubGlobal(key, globals[key]);
+      }
+      url = manifestUrl(base, sdkRuntime(), 7);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(url).toBe(`${base}/manifest.json?sdk=${runtime}/${SDK_VERSION}&env=${env}&rev=7`);
+  });
+});
+
 describe("createStringsLoader", () => {
   it("reads the versioned file the manifest names and checks it", async () => {
     const { e, loader } = setup();
@@ -78,10 +121,14 @@ describe("createStringsLoader", () => {
     const { e, loader } = setup();
     await loader.load("en");
     await loader.load("en");
-    const manifests = e.requests.filter((r) => r.url.endsWith("manifest.json"));
+    const manifests = e.requests.filter((r) => r.url.split("?")[0]!.endsWith("manifest.json"));
+    expect(new URL(manifests[0]!.url).searchParams.get("sdk")).toMatch(/^js\/\d/);
+    expect([...new URL(manifests[0]!.url).searchParams.keys()]).toEqual(["sdk", "env"]);
+    expect(new URL(manifests[1]!.url).searchParams.get("rev")).toBe("1");
+    expect(e.requests.filter((r) => !r.url.includes("/manifest.json")).every((r) => !new URL(r.url).search)).toBe(true);
     expect(manifests.at(-1)?.ifNoneMatch).toBe('"m1"');
     // Same version and sha256: the file is not fetched again.
-    expect(e.requests.filter((r) => r.url.endsWith("en/translations.json"))).toHaveLength(1);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("en/translations.json"))).toHaveLength(1);
   });
 
   it("fetches a locale again only when its version or sha256 changed", async () => {
@@ -93,7 +140,7 @@ describe("createStringsLoader", () => {
     expect((await loader.load("en")).texts).toEqual(JSON.parse(EN2));
     await loader.load("de");
     await loader.load("de");
-    expect(e.requests.filter((r) => r.url.endsWith("de/translations.json"))).toHaveLength(1);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("de/translations.json"))).toHaveLength(1);
   });
 
   it("ignores a manifest with a lower revision", async () => {
@@ -138,7 +185,7 @@ describe("createStringsLoader", () => {
 
   it("asks for the compiled file only when the manifest lists it, and a listed one that fails is not asked for again", async () => {
     const { e, loader } = setup();
-    const irRequests = () => e.requests.filter((r) => r.url.endsWith("/messages.ir.json")).length;
+    const irRequests = () => e.requests.filter((r) => r.url.split("?")[0]!.endsWith("/messages.ir.json")).length;
     // An app that never published IR (the Landing app, 2026-10-27: every request was a 404): no request at all.
     await loader.load("en");
     await loader.load("de");
@@ -211,8 +258,8 @@ describe("createStringsLoader", () => {
   it("concurrent loads of one locale share one request", async () => {
     const { e, loader } = setup();
     await Promise.all([loader.load("en"), loader.load("en"), loader.load("EN")]);
-    expect(e.requests.filter((r) => r.url.endsWith("en/translations.json"))).toHaveLength(1);
-    expect(e.requests.filter((r) => r.url.endsWith("manifest.json"))).toHaveLength(1);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("en/translations.json"))).toHaveLength(1);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("manifest.json"))).toHaveLength(1);
   });
 
   it("with shareInFlight: false (lefine/next) every call has its own request, and a verified file is still not fetched again", async () => {
@@ -220,10 +267,10 @@ describe("createStringsLoader", () => {
     const { e } = setup();
     const loader = createStringsLoader({ project: "app_web1", cdnBaseUrl: "https://cdn.test", fetch: e.fetch, manifestTtlMs: 0, shareInFlight: false });
     await Promise.all([loader.load("en"), loader.load("en")]);
-    expect(e.requests.filter((r) => r.url.endsWith("manifest.json"))).toHaveLength(2);
-    expect(e.requests.filter((r) => r.url.endsWith("en/translations.json"))).toHaveLength(2);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("manifest.json"))).toHaveLength(2);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("en/translations.json"))).toHaveLength(2);
     await loader.load("en");
-    expect(e.requests.filter((r) => r.url.endsWith("en/translations.json"))).toHaveLength(2);
+    expect(e.requests.filter((r) => r.url.split("?")[0]!.endsWith("en/translations.json"))).toHaveLength(2);
   });
 
   it("a locale the manifest does not list says it is not published", async () => {
@@ -281,6 +328,32 @@ describe("device storage (React Native: AsyncStorage or MMKV behind { get, set }
     await expect(offline.load("de")).rejects.toThrow();
   });
 
+  it("clears texts on explicit unpublish, persists the result, and accepts a later publish", async () => {
+    const { e } = setup();
+    const d = device();
+    const loader = launch(e, d.storage);
+    await loader.load("en");
+
+    for (const body of ['{"error":"not_published"}', 'invalid JSON']) {
+      e.setManifestError(body);
+      await loader.revalidate();
+      expect((await loader.load("en")).texts).toEqual(JSON.parse(EN));
+    }
+
+    e.setManifestError('{"error":"unpublished","revision":2}');
+    await loader.revalidate();
+    expect((await loader.load("en")).texts).toEqual({});
+    expect(await loader.locales()).toEqual([]);
+    e.setDown(true);
+    expect((await launch(e, d.storage).load("en")).texts).toEqual({});
+
+    e.setDown(false);
+    e.setManifestError();
+    await loader.revalidate();
+    expect((await loader.load("en")).texts).toEqual(JSON.parse(EN));
+    expect(new URL(e.requests.filter((r) => r.url.includes("/manifest.json")).at(-1)!.url).searchParams.has("rev")).toBe(false);
+  });
+
   it("online, the device copy is served at once and the edge is asked in the background; the next load has the new release", async () => {
     const { e } = setup();
     const d = device();
@@ -325,7 +398,7 @@ describe("stale while revalidate (createStrings with a snapshot)", () => {
     const loader = createStringsLoader({ project: "app_web1", cdnBaseUrl: "https://cdn.test", fetch: e.fetch, manifestTtlMs: 10_000, staleWhileRevalidate: true });
     return { e, loader };
   };
-  const manifests = (e: ReturnType<typeof edge>) => e.requests.filter((r) => r.url.endsWith("/manifest.json")).length;
+  const manifests = (e: ReturnType<typeof edge>) => e.requests.filter((r) => r.url.split("?")[0]!.endsWith("/manifest.json")).length;
   const EN2 = JSON.stringify({ common: { hello: "Hi {name}", bye: "Bye" } });
 
   it("within the TTL nothing is asked; past it the render gets what is in memory at once and one request refreshes it", async () => {
@@ -348,7 +421,7 @@ describe("stale while revalidate (createStrings with a snapshot)", () => {
 });
 
 describe("the edge is away (a build with the CDN down)", () => {
-  const manifests = (e: ReturnType<typeof edge>) => e.requests.filter((r) => r.url.endsWith("/manifest.json")).length;
+  const manifests = (e: ReturnType<typeof edge>) => e.requests.filter((r) => r.url.split("?")[0]!.endsWith("/manifest.json")).length;
   const settle = () => new Promise((r) => setTimeout(r, 0));
   const mem = () => {
     const data = new Map<string, string>();

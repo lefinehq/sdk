@@ -84,15 +84,17 @@ export interface StringsProps {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Wrap = <T extends Translator<any, any>>(t: T) => T;
 
-export function createCore(config: ServerConfig, options: { fetch?: typeof fetch; manifestTtlMs?: number; staleWhileRevalidate?: boolean; shareInFlight?: boolean; wrap?: Wrap } = {}) {
+export function createCore(config: ServerConfig, options: { runtime?: "next"; fetch?: typeof fetch; manifestTtlMs?: number; staleWhileRevalidate?: boolean; shareInFlight?: boolean; wrap?: Wrap } = {}) {
   const { wrap = (t) => t, ...loaderOptions } = options;
   const storage = config.storage ?? (config.snapshot ? snapshotStorage(config.snapshot) : undefined);
+  const compiled = new Map<string, MessageTree>();
   const loader = createStringsLoader({
     project: config.project,
     cdnBaseUrl: config.cdn ?? DEFAULT_CDN_URL,
     storage,
     revalidateOnForeground: config.revalidateOnForeground,
     onUpdate: config.onUpdate,
+    onUnpublish: () => compiled.clear(),
     ...loaderOptions,
     fetch: options.fetch,
   });
@@ -102,7 +104,6 @@ export function createCore(config: ServerConfig, options: { fetch?: typeof fetch
   } catch {
     throw new Error(`lefine: timeZone "${timeZone}" is not one Intl knows. Use an IANA name like "Europe/Istanbul".`);
   }
-  const compiled = new Map<string, MessageTree>();
 
   /** A locale's texts: the edge's compiled file, or compiled here once per published version. */
   async function messages(locale: string): Promise<MessageTree> {

@@ -18,6 +18,7 @@
  * One loader per app; keep it at module scope on a server.
  */
 
+import { isUnpublished, manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
 import { IR_FORMAT, type IrFile, type MessageTree } from "./ir.js";
 import { sha256Hex } from "./sha256.js";
@@ -51,6 +52,8 @@ export interface Manifest {
   version?: string;
 }
 
+const UNPUBLISHED: Manifest = { languages: [] };
+
 export interface LoadedLocale {
   locale: string;
   /** The file as served: `{ namespace: { key: text } }`. */
@@ -76,6 +79,8 @@ export interface StringsUpdate {
 }
 
 export interface LoaderConfig {
+  runtime?: "next";
+  onUnpublish?: () => void;
   /** The app's id, `app_...` (Lefine: Settings, App, App id; or `npx lefine init` writes it). */
   project: string;
   cdnBaseUrl?: string;
@@ -198,6 +203,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
     );
 
   let current: { manifest: Manifest; etag: string | null; at: number } | null = null;
+  let publishGeneration = 0;
   let pending: Promise<Manifest> | null = null;
   const verified = new Map<string, LoadedLocale>();
   const inFlight = new Map<string, Promise<LoadedLocale>>();
@@ -213,7 +219,23 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
   // broken or foreign value is ignored. Storage errors never reach the app: it is a cache.
   const store = config.storage;
   const storeKey = (name: string) => `lefine:${config.project}:${name}`;
-  const save = (name: string, value: unknown) => void store?.set(storeKey(name), JSON.stringify(value)).catch(() => {});
+  const writes = new Map<string, Promise<void>>();
+  function save(name: string, value: unknown): Promise<void> | undefined {
+    if (!store) return;
+    const write = async () => {
+      try {
+        await store.set(storeKey(name), JSON.stringify(value));
+      } catch {
+        // Device storage is optional.
+      }
+    };
+    const previous = writes.get(name);
+    const pending = (previous ? previous.then(write) : write()).finally(() => {
+      if (writes.get(name) === pending) writes.delete(name);
+    });
+    writes.set(name, pending);
+    return pending;
+  }
   async function read<T>(name: string): Promise<T | null> {
     try {
       const raw = store && (await store.get(storeKey(name)));
@@ -225,8 +247,9 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
   /** The manifest from the last launch, when none is in memory. Marked old, so the next call asks the edge. */
   async function restoreManifest(): Promise<boolean> {
     if (current || !store) return !!current;
-    const saved = await read<{ manifest: Manifest; etag: string | null }>("manifest");
-    if (saved && Array.isArray(saved.manifest?.languages)) current ??= { manifest: saved.manifest, etag: saved.etag, at: -Infinity };
+    const saved = await read<{ manifest: Manifest; etag: string | null; unpublished?: boolean }>("manifest");
+    if (saved?.unpublished) current ??= { manifest: UNPUBLISHED, etag: null, at: -Infinity };
+    else if (saved && Array.isArray(saved.manifest?.languages)) current ??= { manifest: saved.manifest, etag: saved.etag, at: -Infinity };
     return !!current;
   }
   const restored = new Set<string>();
@@ -236,8 +259,31 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
   let manifestFailedAt = -Infinity;
 
   async function fetchManifest(): Promise<Manifest> {
+    const generation = publishGeneration;
     try {
-      const res = await get(`${base}/manifest.json`, current?.etag ? { "If-None-Match": current.etag } : {});
+      const res = await get(manifestUrl(base, config.runtime ?? sdkRuntime(), current?.manifest.revision), current?.etag ? { "If-None-Match": current.etag } : {});
+      if (generation !== publishGeneration) return current?.manifest ?? UNPUBLISHED;
+      const unpublished = res.status === 404 && await isUnpublished(res.status, () => res.json());
+      if (generation !== publishGeneration) return current?.manifest ?? UNPUBLISHED;
+      if (unpublished) {
+        if (current?.manifest !== UNPUBLISHED) publishGeneration++;
+        const locales = [...verified.keys()];
+        current = { manifest: UNPUBLISHED, etag: null, at: clock() };
+        verified.clear();
+        failedAt.clear();
+        inFlight.clear();
+        irMissing.clear();
+        failedManifest = false;
+        manifestFailedAt = -Infinity;
+        const persisted = save("manifest", { unpublished: true });
+        config.onUnpublish?.();
+        for (const locale of locales) {
+          save(locale, null);
+          notifyUpdate({ locale, stamp: "" });
+        }
+        if (persisted) await persisted;
+        return UNPUBLISHED;
+      }
       failedManifest = !res.ok && res.status !== 304;
       if (res.status === 304 && current) {
         current = { ...current, at: clock() };
@@ -245,6 +291,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
       }
       if (!res.ok) throw new Error(`lefine: manifest ${res.status}`);
       const manifest = (await res.json()) as Manifest;
+      if (generation !== publishGeneration) return current?.manifest ?? UNPUBLISHED;
       if (!Array.isArray(manifest?.languages)) throw new Error("lefine: the manifest has no languages");
       const older = typeof current?.manifest.revision === "number" && typeof manifest.revision === "number" && manifest.revision < current.manifest.revision;
       if (older && current) {
@@ -332,10 +379,11 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
    */
   async function fromDevice(locale: string): Promise<LoadedLocale | null> {
     restored.add(locale);
+    const generation = publishGeneration;
     if (!(await restoreManifest())) return null;
     const entry = current!.manifest.files?.[locale];
     const saved = await read<{ stamp: string; texts: Record<string, unknown>; ir?: MessageTree | null }>(locale);
-    if (!entry || !saved || saved.stamp !== `${entry.version}:${entry.sha256}` || !isTree(saved.texts) || countKeys(saved.texts) !== entry.keyCount) return null;
+    if (generation !== publishGeneration || !entry || !saved || saved.stamp !== `${entry.version}:${entry.sha256}` || !isTree(saved.texts) || countKeys(saved.texts) !== entry.keyCount) return null;
     // The compiled form saved with it (a snapshot, or a device copy) saves compiling again; a broken one is ignored.
     const copy: LoadedLocale = { locale, texts: saved.texts, ir: isTree(saved.ir) ? (saved.ir as MessageTree) : null, stamp: saved.stamp, stale: true };
     verified.set(locale, copy);
@@ -350,7 +398,9 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
       const copy = await fromDevice(locale);
       if (copy) return copy;
     }
-    const entry = (await manifest()).files?.[locale];
+    const held = await manifest();
+    if (held === UNPUBLISHED || current?.manifest === UNPUBLISHED) return unpublishedLocale(locale);
+    const entry = held.files?.[locale];
     if (!entry?.version || !VERSION.test(entry.version) || !entry.sha256 || typeof entry.keyCount !== "number") {
       throw new Error(`lefine: ${locale} is not published for ${config.project}. Publish it in Lefine, or check the locale.`);
     }
@@ -373,11 +423,15 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
     return job;
   }
 
+  const unpublishedLocale = (locale: string): LoadedLocale => ({ locale, texts: {}, ir: null, stamp: "", stale: false });
+
   function download(locale: string, entry: Required<ManifestFile>, stamp: string, last: LoadedLocale | undefined): Promise<LoadedLocale> {
     let job = share ? inFlight.get(stamp + locale) : undefined;
     if (!job) {
+      const generation = publishGeneration;
       job = fetchLocale(locale, entry)
         .then((fresh) => {
+          if (generation !== publishGeneration) return unpublishedLocale(locale);
           verified.set(locale, fresh);
           if (last && last.stamp !== fresh.stamp) notifyUpdate({ locale, stamp: fresh.stamp });
           save(locale, { stamp: fresh.stamp, texts: fresh.texts, ir: fresh.ir });
@@ -385,6 +439,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
         })
         // A download that fails or does not match keeps the last verified copy (the edge keeps old versions).
         .catch((err) => {
+          if (generation !== publishGeneration) return unpublishedLocale(locale);
           failedAt.set(stamp + locale, clock());
           if (last) {
             warnOnce(reasonOf(err));
@@ -394,7 +449,9 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
           // request is "unreachable".
           throw err instanceof IntegrityError ? err : unreachable(`${locale}`, err);
         })
-        .finally(() => inFlight.delete(stamp + locale));
+        .finally(() => {
+          if (inFlight.get(stamp + locale) === job) inFlight.delete(stamp + locale);
+        });
       if (share) inFlight.set(stamp + locale, job);
     }
     return job;

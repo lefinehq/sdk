@@ -119,7 +119,8 @@ describe("lefine/server: strings for any React SSR app (TanStack Start first)", 
       const min = execFileSync("bun", ["build", entry, "--minify", "--target=browser", "--format=esm"], { encoding: "utf-8" });
       const gz = gzipSync(min).length;
       console.log(`lefine/server (device or browser): ${gz} B gzip`);
-      expect(gz).toBeLessThan(9728);
+      // +~150 B 2026-12-02 for the manifest's sdk/env/rev signal and "unpublished" handling (lefine#178), measured at 9839 B.
+      expect(gz).toBeLessThan(9984);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

@@ -4,8 +4,9 @@
  *  2. A manifest with a lower `revision` than the copy is older (another data centre); the copy stays.
  *  3. A versioned file never changes: it is cached by URL and never revalidated. Its bytes are checked against the manifest's SHA-256.
  *  4. If the manifest cannot be read, the last copy keeps serving. Without a copy the error is thrown.
- *  5. A missing manifest (404) means nothing is published: `null`, never an error.
+ *  5. An explicit unpublish clears the copy. Other 404s keep the copy when one exists.
  */
+import { isUnpublished, manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
 import { sha256Hex } from "../strings/sha256.js";
 import {
@@ -89,7 +90,7 @@ export function createEdgeReader(options: EdgeReaderOptions): EdgeReader {
   }
 
   async function loadManifest(): Promise<ContentManifest | null> {
-    const url = `${base}/manifest.json`;
+    const url = manifestUrl(base, sdkRuntime(), cached?.manifest.revision);
     const init = options.fetchInit?.({ kind: "manifest" });
     let res: Response;
     try {
@@ -109,8 +110,11 @@ export function createEdgeReader(options: EdgeReaderOptions): EdgeReader {
       return cached.manifest;
     }
     if (res.status === 404) {
-      cached = null;
-      return null;
+      if (await isUnpublished(res.status, () => res.json())) {
+        cached = null;
+        files.clear();
+      }
+      return cached?.manifest ?? null;
     }
     if (!res.ok) {
       if (cached) return cached.manifest;
@@ -185,7 +189,9 @@ export function createEdgeReader(options: EdgeReaderOptions): EdgeReader {
         if (files.size > MAX_CACHED_FILES)
           files.delete(files.keys().next().value as string);
         // A failed read is not kept: the next call tries again.
-        pending.catch(() => files.delete(url));
+        pending.catch(() => {
+          if (files.get(url) === pending) files.delete(url);
+        });
       }
       return pending;
     },
