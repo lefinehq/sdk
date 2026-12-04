@@ -14,7 +14,7 @@ No dependencies, no swizzling. iOS 17+ / macOS 14+.
 import Lefine
 
 // 1. At launch (app and every extension), same App Group in all targets:
-Lefine.configure(LefineConfig(appId: "app_...", appGroup: "group.com.example"))
+Lefine.configure(LefineConfig(workspaceId: "ws_...", appId: "app_...", appGroup: "group.com.example"))
 // 2. In the app only, on launch and on foreground (an extension's call is a no-op):
 Task { await Lefine.store?.refresh() }
 // 3. In views:
@@ -40,14 +40,14 @@ language, then `Bundle.main` for the same chain, then the key itself.
 
 ## What the edge serves
 
-`GET https://cdn.lefine.ai/{appId}/manifest.json?sdk=swift/0.1.0&env=ios&rev=3` with `If-None-Match`, then
-`GET https://cdn.lefine.ai/{appId}/v/{version}/{locale}/translations.json` (immutable). The file is
+`GET https://cdn.lefine.ai/{workspaceId}/{appId}/manifest.json?sdk=swift/0.1.0&env=ios&rev=3` with `If-None-Match`, then
+`GET https://cdn.lefine.ai/{workspaceId}/{appId}/v/{version}/{locale}/translations.json` (immutable). The file is
 `{ "<table>": { "<key>": "<text>" } }`; the table is the String Catalog table, the key is the catalog key, a plural is
 an ICU message: `{count, plural, one {%lld file} other {%lld files}}`. `.xcstrings` import/export lives in the Lefine
 CLI/API, not here.
 
-The `sdk`, `env` and `rev` values are what the edge's request stats count. The `sdk` field works after the edge
-deploy with request stats; `env=ios|macos` also needs the edge to accept those values (today: `browser|server|edge|rn`).
+Only the manifest carries `sdk`, `env` and `rev`: they are what the edge's request stats count. `env` is `ios`, or
+`macos` on a Mac (Mac Catalyst included).
 
 ## Wordigo integration (steps for the Wordigo owner)
 
@@ -85,5 +85,5 @@ Not proven: the same inside an iOS keyboard extension.
 
 ```sh
 swift test                                                  # 20 unit tests, a fake edge
-LEFINE_LIVE_APP=app_... swift test --filter LiveEdge        # against cdn.lefine.ai
+LEFINE_LIVE_WORKSPACE=ws_... LEFINE_LIVE_APP=app_... swift test --filter LiveEdge   # cdn.lefine.ai
 ```

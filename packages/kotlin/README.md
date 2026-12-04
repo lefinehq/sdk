@@ -5,11 +5,11 @@ contract, same behaviour, same public API shape. Build it when there is an Andro
 
 ## Edge contract (same as Swift)
 
-- Manifest: `GET {cdn}/{appId}/manifest.json?sdk=kotlin/<version>&env=android&rev=<held revision>`,
+- Manifest: `GET {cdn}/{workspaceId}/{appId}/manifest.json?sdk=kotlin/<version>&env=android&rev=<held revision>`,
   with `If-None-Match: <held ETag>`. 304 keeps the held copy.
 - `404 {"error":"unpublished"}` drops the cached files; any other 404 or error keeps them.
 - A manifest with a lower `revision` than the held one is ignored.
-- File: `GET {cdn}/{appId}/v/{version}/{locale}/translations.json`, built from the manifest entry, never from its `url`.
+- File: `GET {cdn}/{workspaceId}/{appId}/v/{version}/{locale}/translations.json`, built from the manifest entry, never from its `url`.
   Saved only when its sha256 and leaf count match the manifest entry.
 - The `sdk` value must match `^[a-z][a-z0-9-]{0,15}/\d+\.\d+\.\d+` or the edge drops it from the stats.
 
@@ -45,5 +45,4 @@ contract, same behaviour, same public API shape. Build it when there is an Andro
 3. Call `refresh` on app start; the IME reads the cache the app wrote, with no extra setup.
 4. Replace hard-coded strings with lookups by key; the keys are the ones the iOS app uses.
 
-The edge stats need `env=android` accepted by the edge (today it keeps only `browser|server|edge|rn`), same as
-`ios`/`macos` for Swift.
+Only the manifest carries `sdk`, `env=android` and `rev`; file requests have no query.

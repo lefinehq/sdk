@@ -51,6 +51,7 @@ func localeChain(_ locale: String) -> [String] {
     return chain
 }
 
+let workspaceIdPattern = try! NSRegularExpression(pattern: "^ws_[a-z0-9]{3,64}$")
 let appIdPattern = try! NSRegularExpression(pattern: "^app_[a-z0-9]{3,64}$")
 let versionPattern = try! NSRegularExpression(pattern: "^[a-z0-9]{6,12}-[a-z0-9]{4,12}$")
 let localePattern = try! NSRegularExpression(pattern: "^[a-z]{2,3}(-[a-z0-9]{2,8})*$")

@@ -21,6 +21,8 @@ public enum LefineRefreshResult: Equatable, Sendable {
 
 /// Settings for one Lefine app.
 public struct LefineConfig: Sendable {
+    /// The workspace's id in Lefine (`ws_...`): the first part of every edge path.
+    public var workspaceId: String
     /// The app's id in Lefine (`app_...`).
     public var appId: String
     /// An App Group shared by the app and its extensions. The app writes the cache there; extensions only read it.
@@ -37,9 +39,10 @@ public struct LefineConfig: Sendable {
     /// The least time between two manifest checks. `refresh(force: true)` ignores it.
     public var throttle: TimeInterval
 
-    public init(appId: String, appGroup: String? = nil, fallbackBundle: Bundle = .main,
+    public init(workspaceId: String, appId: String, appGroup: String? = nil, fallbackBundle: Bundle = .main,
                 cdn: URL = URL(string: "https://cdn.lefine.ai")!, cacheDirectory: URL? = nil,
                 canFetch: Bool? = nil, timeout: TimeInterval = 10, throttle: TimeInterval = 15 * 60) {
+        self.workspaceId = workspaceId
         self.appId = appId
         self.appGroup = appGroup
         self.fallbackBundle = fallbackBundle
@@ -75,6 +78,7 @@ public final class LefineStore {
     @ObservationIgnored private var listeners: [UUID: AsyncStream<LefineRefreshResult>.Continuation] = [:]
 
     public init(_ config: LefineConfig, locale: String? = nil, session: URLSession = .shared) {
+        precondition(matches(workspaceIdPattern, config.workspaceId), "Lefine: workspaceId must be the workspace's id (ws_...)")
         precondition(matches(appIdPattern, config.appId), "Lefine: appId must be the app's id (app_...)")
         self.config = config
         self.session = session
@@ -278,23 +282,31 @@ public final class LefineStore {
         }
     }
 
-    /// `{cdn}/{appId}/manifest.json?sdk=swift/0.1.0&env=ios&rev=3`: the query the edge counts per SDK and platform.
+    /// `{cdn}/{workspaceId}/{appId}/manifest.json?sdk=swift/0.1.0&env=ios&rev=3`. Only the manifest carries the query;
+    /// it is what the edge counts per SDK and platform.
     nonisolated func manifestURL(revision: Int?) -> URL {
-        var c = URLComponents(url: config.cdn.appendingPathComponent(config.appId).appendingPathComponent("manifest.json"), resolvingAgainstBaseURL: false)!
+        var c = URLComponents(url: appRoot.appendingPathComponent("manifest.json"), resolvingAgainstBaseURL: false)!
         var q = [URLQueryItem(name: "sdk", value: "swift/\(lefineSDKVersion)"), URLQueryItem(name: "env", value: platformEnv)]
         if let revision { q.append(URLQueryItem(name: "rev", value: String(revision))) }
         c.queryItems = q
         return c.url!
     }
 
-    /// The immutable versioned file, built here (never taken from the manifest's url).
+    nonisolated private var appRoot: URL {
+        config.cdn.appendingPathComponent(config.workspaceId).appendingPathComponent(config.appId)
+    }
+
+    /// `{cdn}/{workspaceId}/{appId}/v/{version}/{locale}/translations.json`: the immutable versioned file, built here (never taken from the manifest's url).
     nonisolated func fileURL(version: String, locale: String) -> URL {
-        config.cdn.appendingPathComponent(config.appId).appendingPathComponent("v").appendingPathComponent(version)
+        appRoot.appendingPathComponent("v").appendingPathComponent(version)
             .appendingPathComponent(locale).appendingPathComponent("translations.json")
     }
 }
 
-#if os(iOS)
+// The edge's `env` value. Mac Catalyst is a Mac app, so it reports `macos`.
+#if targetEnvironment(macCatalyst)
+let platformEnv = "macos"
+#elseif os(iOS)
 let platformEnv = "ios"
 #elseif os(macOS)
 let platformEnv = "macos"

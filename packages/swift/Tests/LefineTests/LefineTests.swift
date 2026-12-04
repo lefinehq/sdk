@@ -31,6 +31,7 @@ func fixture(_ name: String) -> Data {
 
 @MainActor
 final class LefineTests: XCTestCase {
+    let ws = "ws_test456"
     let appId = "app_test123"
     let version = "mwyyo5z4-b51cf565"
     var dir: URL!
@@ -57,17 +58,17 @@ final class LefineTests: XCTestCase {
             let hex = badSha ? String(repeating: "0", count: 64) : SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
             let keys = Texts(json: body)!.keyCount
             entries.append(#""\#(locale)":{"version":"\#(ver)","sha256":"\#(hex)","keyCount":\#(keys)}"#)
-            StubEdge.routes["/\(appId)/v/\(ver)/\(locale)/translations.json"] = { _ in .init(status: 200, body: body) }
+            StubEdge.routes["/\(ws)/\(appId)/v/\(ver)/\(locale)/translations.json"] = { _ in .init(status: 200, body: body) }
         }
         let manifest = #"{"sourceLanguage":"en","revision":\#(revision),"languages":[{"code":"en","isSource":true}],"files":{\#(entries.joined(separator: ","))}}"#
-        StubEdge.routes["/\(appId)/manifest.json"] = { req in
+        StubEdge.routes["/\(ws)/\(appId)/manifest.json"] = { req in
             if req.value(forHTTPHeaderField: "If-None-Match") == etag { return .init(status: 304, body: Data()) }
             return .init(status: 200, body: Data(manifest.utf8), headers: ["ETag": etag])
         }
     }
 
     func store(locale: String = "ru", canFetch: Bool = true) -> LefineStore {
-        LefineStore(LefineConfig(appId: appId, fallbackBundle: .module, cacheDirectory: dir, canFetch: canFetch, throttle: 0), locale: locale, session: session)
+        LefineStore(LefineConfig(workspaceId: ws, appId: appId, fallbackBundle: .module, cacheDirectory: dir, canFetch: canFetch, throttle: 0), locale: locale, session: session)
     }
 
     // MARK: Fetch, cache, 304
@@ -77,6 +78,9 @@ final class LefineTests: XCTestCase {
         let r = await s.refresh()
         XCTAssertEqual(r, .updated(locale: "ru"))
         XCTAssertFalse(StubEdge.requests.contains { $0.url!.path.contains("/en/") }, "only the active locale")
+        let file = StubEdge.requests.first { $0.url!.path.hasSuffix("translations.json") }!.url!
+        XCTAssertEqual(file.path, "/\(ws)/\(appId)/v/\(version)/ru/translations.json")
+        XCTAssertNil(file.query, "only the manifest carries sdk/env/rev")
         XCTAssertEqual(s.string("Hello"), "Привет")
         XCTAssertEqual(s.string("Space", table: "Keyboard"), "Пробел")
         XCTAssertEqual(s.string("Welcome, %@", "Ali"), "Добро пожаловать, Ali")
@@ -86,7 +90,7 @@ final class LefineTests: XCTestCase {
         await store().refresh()
         let url = StubEdge.requests.first!.url!
         let q = URLComponents(url: url, resolvingAgainstBaseURL: false)!.queryItems!
-        XCTAssertEqual(url.path, "/\(appId)/manifest.json")
+        XCTAssertEqual(url.path, "/\(ws)/\(appId)/manifest.json")
         XCTAssertEqual(q.first { $0.name == "sdk" }?.value, "swift/\(lefineSDKVersion)")
         XCTAssertEqual(q.first { $0.name == "env" }?.value, "macos")
         XCTAssertNil(q.first { $0.name == "rev" }, "no rev before we hold a manifest")
@@ -116,7 +120,7 @@ final class LefineTests: XCTestCase {
     }
 
     func testThrottleSkipsAndForceAsks() async {
-        let s = LefineStore(LefineConfig(appId: appId, fallbackBundle: .module, cacheDirectory: dir, canFetch: true), locale: "ru", session: session)
+        let s = LefineStore(LefineConfig(workspaceId: ws, appId: appId, fallbackBundle: .module, cacheDirectory: dir, canFetch: true), locale: "ru", session: session)
         await s.refresh()
         if case .skipped = await s.refresh() {} else { XCTFail("inside 15 minutes") }
         let forced = await s.refresh(force: true)
@@ -211,7 +215,7 @@ final class LefineTests: XCTestCase {
         let s = store(locale: "en")
         await s.refresh()
         XCTAssertEqual(s.string("Hello"), "Hello")
-        StubEdge.routes["/\(appId)/manifest.json"] = { _ in .init(status: 404, body: Data(#"{"error":"unpublished"}"#.utf8)) }
+        StubEdge.routes["/\(ws)/\(appId)/manifest.json"] = { _ in .init(status: 404, body: Data(#"{"error":"unpublished"}"#.utf8)) }
         let r = await s.refresh(force: true)
         XCTAssertEqual(r, .unpublished)
         XCTAssertEqual(s.string("Hello"), "Hello (bundle)")
@@ -221,7 +225,7 @@ final class LefineTests: XCTestCase {
     func testPlain404IsAFailureNotUnpublish() async {
         let s = store()
         await s.refresh()
-        StubEdge.routes["/\(appId)/manifest.json"] = { _ in .init(status: 404, body: Data("{}".utf8)) }
+        StubEdge.routes["/\(ws)/\(appId)/manifest.json"] = { _ in .init(status: 404, body: Data("{}".utf8)) }
         if case .failed = await s.refresh(force: true) {} else { XCTFail() }
         XCTAssertEqual(s.string("Hello"), "Привет")
     }
