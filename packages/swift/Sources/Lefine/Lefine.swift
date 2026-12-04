@@ -86,7 +86,8 @@ public final class LefineClient: @unchecked Sendable {
         let source = sourceLocale()
         var chain = localeChain(locale)
         for l in localeChain(source) where !chain.contains(l) { chain.append(l) }
-        return chain
+        // A locale becomes a file name: only `en`, `pt-br`, ... (never `../x`).
+        return chain.filter { matches(localePattern, $0) }
     }
 
     private func sourceLocale() -> String {
@@ -128,7 +129,7 @@ public final class LefineClient: @unchecked Sendable {
     public func refresh(locales: [String]) async -> LefineRefreshResult {
         let task: Task<LefineRefreshResult, Never> = lock.withLock {
             if let running = refreshing { return running }
-            let t = Task { await self.runRefresh(locales.map(cdnLocale)) }
+            let t = Task { await self.runRefresh(locales.map(cdnLocale).filter { matches(localePattern, $0) }) }
             refreshing = t
             return t
         }

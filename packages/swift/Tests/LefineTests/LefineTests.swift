@@ -160,4 +160,13 @@ final class LefineTests: XCTestCase {
         if case .failed = await c.refresh(locales: ["en"]) {} else { XCTFail() }
         XCTAssertEqual(c.string("home.title", locale: "en"), "Hello")
     }
+
+    func testPathLikeLocaleIsRefused() async {
+        let c = client()
+        await c.refresh(locales: ["en", "../../etc"])
+        XCTAssertFalse(StubEdge.requests.contains { $0.url!.path.contains("..") })
+        XCTAssertEqual(c.string("home.title", locale: "../en"), "Hello", "falls through to the source language")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        XCTAssertTrue(names.allSatisfy { !$0.contains("..") })
+    }
 }
