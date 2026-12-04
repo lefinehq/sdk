@@ -13,6 +13,17 @@ contract, same behaviour, same public API shape. Build it when there is an Andro
   Saved only when its sha256 and leaf count match the manifest entry.
 - The `sdk` value must match `^[a-z][a-z0-9-]{0,15}/\d+\.\d+\.\d+` or the edge drops it from the stats.
 
+## API (mirrors Swift)
+
+| Swift | Kotlin |
+|---|---|
+| `LefineStore` (`@Observable`) | `LefineStore` exposing `StateFlow<Int>` generation; Compose helper `lefineString("key")` reads it |
+| `store.string(key, table:, args...)` | `store.string(key, table = "strings", vararg args)`; Java `String.format` placeholders as written |
+| `store.string(key, count:)` | ICU plural from the edge, category from `android.icu.text.PluralRules` (API 24+); `=0` first, then `other` |
+| Miss → `Bundle.main` | Miss → the app's own `res/values*/strings.xml` (`Resources.getIdentifier`, then `getQuantityString`) |
+| `store.bundle()` for Apple APIs | `ContextWrapper` whose `Resources` checks Lefine first (Crowdin pattern), so `getString`/`stringResource` see CDN texts. Wrap the IME context too (`attachBaseContext`) |
+| Only the app fetches | The IME is in the app's process and package: it may fetch, but keep one writer (a single `WorkManager` unique job) |
+
 ## Android specifics
 
 | Topic | Choice | Why |
