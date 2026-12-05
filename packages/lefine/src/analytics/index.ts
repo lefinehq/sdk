@@ -1,0 +1,20 @@
+// lefine/analytics: the framework-free core of the SDK analytics. See core.ts.
+export {
+  DEFAULT_EVENTS_URL,
+  bindLifecycle,
+  createAnalytics,
+  detectPlatform,
+  platformFromReactNative,
+  resolveAnalytics,
+  splitKey,
+  type Analytics,
+  type AnalyticsConfig,
+  type AnalyticsPolicy,
+  type AnalyticsRuntime,
+  type AppRecorder,
+  type AppStateLike,
+  type CacheState,
+  type LoadSource,
+  type Platform,
+  type ProjectRecorder,
+} from "./core.js";

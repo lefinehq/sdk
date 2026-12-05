@@ -6,6 +6,7 @@
  *  4. If the manifest cannot be read, the last copy keeps serving. Without a copy the error is thrown.
  *  5. An explicit unpublish clears the copy. Other 404s keep the copy when one exists.
  */
+import type { ManifestPlatform } from "../manifest-request.js";
 import { isUnpublished, manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
 import { sha256Hex } from "../strings/sha256.js";
@@ -37,6 +38,10 @@ export interface EdgeReaderOptions {
   verify: boolean;
   fetchInit?: FetchInit;
   now?: () => number;
+  /** os/app/dev/loc for the manifest request; absent when the app opted out of analytics. */
+  platform?: ManifestPlatform;
+  /** Called with each manifest read from the edge, for its `analytics` switches. Must not throw or call the reader. */
+  onManifest?: (manifest: ContentManifest) => void;
 }
 
 /** Most sites have a few types times a few languages; this bounds memory on a site with many releases. */
@@ -90,7 +95,7 @@ export function createEdgeReader(options: EdgeReaderOptions): EdgeReader {
   }
 
   async function loadManifest(): Promise<ContentManifest | null> {
-    const url = manifestUrl(base, sdkRuntime(), cached?.manifest.revision);
+    const url = manifestUrl(base, sdkRuntime(), cached?.manifest.revision, options.platform);
     const init = options.fetchInit?.({ kind: "manifest" });
     let res: Response;
     try {
@@ -139,6 +144,11 @@ export function createEdgeReader(options: EdgeReaderOptions): EdgeReader {
       return cached.manifest;
     }
     cached = { manifest, etag: res.headers.get("etag"), checkedAt: now() };
+    try {
+      options.onManifest?.(manifest);
+    } catch {
+      // a host callback never breaks a read
+    }
     return manifest;
   }
 

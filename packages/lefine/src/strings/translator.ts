@@ -52,6 +52,11 @@ export interface TranslatorConfig extends FormatOptions {
   locale: string;
   messages: MessageTree;
   namespace?: string;
+  /**
+   * A key that is not in the messages (analytics). Called after `onError`, synchronously, once per miss; a throw is ignored. It
+   * must only record: it must not render, fetch or load anything (the no-loop rule of lefine/analytics).
+   */
+  onMissing?: (namespace: string | undefined, key: string) => void;
 }
 
 function lookup(tree: MessageTree, path: string): Message | undefined {
@@ -64,12 +69,17 @@ function lookup(tree: MessageTree, path: string): Message | undefined {
 }
 
 export function createTranslator<N extends Namespace | undefined = undefined>(config: TranslatorConfig & { namespace?: N }): Translator<KeyOf<N>, N> {
-  const { locale, messages, namespace, ...options } = config;
+  const { locale, messages, namespace, onMissing, ...options } = config;
   const full = (key: string) => (namespace ? `${namespace}.${key}` : key);
   const run = (key: string, values?: Values) => {
     const message = lookup(messages, full(key));
     if (message === undefined) {
       options.onError?.({ code: "MISSING_MESSAGE", name: full(key) });
+      try {
+        onMissing?.(namespace, key);
+      } catch {
+        // analytics never reaches the render
+      }
       return full(key);
     }
     return format(message, locale, values, options);

@@ -2,6 +2,7 @@
  * `createContentClient`: published pages from the edge, or drafts in preview. One client per project; keep it at module level so
  * its manifest and file cache are shared between requests.
  */
+import { resolveAnalytics, type AnalyticsConfig } from "../analytics/core.js";
 import { createEdgeReader, type FetchInit, type FetchLike } from "./edge.js";
 import { cdnLocale } from "../locale.js";
 import { localeChain } from "./locale.js";
@@ -35,6 +36,12 @@ export interface ContentClientConfig {
   fetch?: FetchLike;
   /** Extra fetch options per request (the Next.js helper sets `next.revalidate` and tags). */
   fetchInit?: FetchInit;
+  /**
+   * Anonymous SDK analytics: the manifest request carries os/app/dev/loc, and the entries you read are counted per type and
+   * language (`contentReads: false` stops that). No device id, no user id, no IP; batched at most once a minute. `false` turns
+   * all of it off. Preview reads are never counted. The workspace comes from `workspaceId` above.
+   */
+  analytics?: Omit<AnalyticsConfig, "workspaceId"> | false;
 }
 
 export interface GetOptions {
@@ -116,7 +123,11 @@ export function createContentClient<M extends object = ContentModels>(
     };
   }
 
+  const analytics = resolveAnalytics(config.analytics === false ? false : { ...config.analytics, workspaceId: config.workspaceId });
+  const reads = analytics?.forProject(config.projectId);
   const edge = createEdgeReader({
+    platform: analytics?.platform,
+    onManifest: (manifest) => reads?.policy(manifest.analytics),
     cdnUrl: config.cdnUrl ?? DEFAULT_CDN_URL,
     workspaceId: config.workspaceId,
     projectId: config.projectId,
@@ -149,6 +160,7 @@ export function createContentClient<M extends object = ContentModels>(
       const manifest = await edge.manifest();
       if (!manifest) return [];
       const asked = cdnLocale(locale);
+      reads?.contentRead(collection, undefined, asked);
       const out: Array<ContentEntry<M[typeof collection]>> = [];
       const seen = new Set<string>();
       for (const lc of chainFor(manifest, locale)) {
@@ -186,13 +198,15 @@ export function createContentClient<M extends object = ContentModels>(
         const entry = file?.entries.find((e) =>
           id !== undefined ? e.id === id : e.slug === slug,
         );
-        if (entry)
+        if (entry) {
+          reads?.contentRead(collection, entry.id, lc);
           return {
             ...entry,
             locale: lc,
             isFallback: lc !== asked,
             draft: false,
           };
+        }
       }
       return null;
     },
@@ -207,7 +221,10 @@ export function createContentClient<M extends object = ContentModels>(
         if (file.kind !== "global")
           throw new Error(`[lefine/content] "${collection}" has a list of pages, not one document: use list() or get()`);
         const entry = file.entries[0];
-        if (entry) return { ...entry, locale: lc, isFallback: lc !== asked, draft: false };
+        if (entry) {
+          reads?.contentRead(collection, entry.id, lc);
+          return { ...entry, locale: lc, isFallback: lc !== asked, draft: false };
+        }
       }
       return null;
     },

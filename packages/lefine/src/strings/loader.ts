@@ -18,6 +18,7 @@
  * One loader per app; keep it at module scope on a server.
  */
 
+import type { Analytics } from "../analytics/core.js";
 import { isUnpublished, manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
 import { IR_FORMAT, type IrFile, type MessageTree } from "./ir.js";
@@ -50,6 +51,10 @@ export interface Manifest {
   schema?: number;
   revision?: number;
   version?: string;
+  /** What the app may report: `{ enabled, missingKeys, perf, contentReads }`, all on when absent (docs/sdk-analytics.md). */
+  analytics?: unknown;
+  /** The workspace (`ws_...`), when the manifest names it: the analytics batch needs it. */
+  workspaceId?: string;
 }
 
 const UNPUBLISHED: Manifest = { languages: [] };
@@ -115,6 +120,14 @@ export interface LoaderConfig {
    * texts are already in the loader; call `load` again and re-render. A throw in it is ignored.
    */
   onUpdate?: (update: StringsUpdate) => void;
+  /**
+   * Anonymous analytics (lefine/analytics): the manifest request carries os/app/dev/loc, and loads are timed. Null or absent:
+   * nothing is added to the request and nothing is recorded. Recording is a synchronous memory write; this loader never waits
+   * for it and never calls it back.
+   */
+  analytics?: Analytics | null;
+  /** Where a copy served from `storage` came from: "bundle" for a build-time snapshot, else "cache". */
+  copySource?: "cache" | "bundle";
 }
 
 /**
@@ -202,6 +215,12 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
       { cause: err },
     );
 
+  const rec = config.analytics?.forApp(config.project);
+  /** The manifest's analytics switches (and the workspace it names) go to the recorder; nothing else reads them. */
+  const adopt = (m: Manifest) => {
+    rec?.policy(m.analytics);
+    config.analytics?.learnWorkspace(m.workspaceId);
+  };
   let current: { manifest: Manifest; etag: string | null; at: number } | null = null;
   let publishGeneration = 0;
   let pending: Promise<Manifest> | null = null;
@@ -249,7 +268,10 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
     if (current || !store) return !!current;
     const saved = await read<{ manifest: Manifest; etag: string | null; unpublished?: boolean }>("manifest");
     if (saved?.unpublished) current ??= { manifest: UNPUBLISHED, etag: null, at: -Infinity };
-    else if (saved && Array.isArray(saved.manifest?.languages)) current ??= { manifest: saved.manifest, etag: saved.etag, at: -Infinity };
+    else if (saved && Array.isArray(saved.manifest?.languages)) {
+      current ??= { manifest: saved.manifest, etag: saved.etag, at: -Infinity };
+      adopt(saved.manifest);
+    }
     return !!current;
   }
   const restored = new Set<string>();
@@ -261,7 +283,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
   async function fetchManifest(): Promise<Manifest> {
     const generation = publishGeneration;
     try {
-      const res = await get(manifestUrl(base, config.runtime ?? sdkRuntime(), current?.manifest.revision), current?.etag ? { "If-None-Match": current.etag } : {});
+      const res = await get(manifestUrl(base, config.runtime ?? sdkRuntime(), current?.manifest.revision, config.analytics?.platform), current?.etag ? { "If-None-Match": current.etag } : {});
       if (generation !== publishGeneration) return current?.manifest ?? UNPUBLISHED;
       const unpublished = res.status === 404 && await isUnpublished(res.status, () => res.json());
       if (generation !== publishGeneration) return current?.manifest ?? UNPUBLISHED;
@@ -299,6 +321,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
         return current.manifest;
       }
       current = { manifest, etag: res.headers.get("etag"), at: clock() };
+      adopt(manifest);
       manifestFailedAt = -Infinity;
       save("manifest", { manifest, etag: current.etag });
       return manifest;
@@ -377,7 +400,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
    * A cold start with a device copy: the file from the last launch, checked against the saved manifest, served at
    * once (offline or not). The edge is asked in the background; the next load gets what it found.
    */
-  async function fromDevice(locale: string): Promise<LoadedLocale | null> {
+  async function fromDevice(locale: string, how: How): Promise<LoadedLocale | null> {
     restored.add(locale);
     const generation = publishGeneration;
     if (!(await restoreManifest())) return null;
@@ -386,16 +409,35 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
     if (generation !== publishGeneration || !entry || !saved || saved.stamp !== `${entry.version}:${entry.sha256}` || !isTree(saved.texts) || countKeys(saved.texts) !== entry.keyCount) return null;
     // The compiled form saved with it (a snapshot, or a device copy) saves compiling again; a broken one is ignored.
     const copy: LoadedLocale = { locale, texts: saved.texts, ir: isTree(saved.ir) ? (saved.ir as MessageTree) : null, stamp: saved.stamp, stale: true };
+    how.device = true;
     verified.set(locale, copy);
-    void load(locale).catch(() => {});
+    void loadOne(locale, { network: false, device: false }).catch(() => {});
     return copy;
   }
 
+  /** How a load was answered, for the analytics: from the network, or from the device copy. */
+  interface How {
+    network: boolean;
+    device: boolean;
+  }
+
+  /** The public `load`: the same answer as `loadOne`, timed. Recording is a sync write after the answer; it cannot change it. */
   async function load(requested: string): Promise<LoadedLocale> {
+    const started = clock();
+    const how: How = { network: false, device: false };
+    const out = await loadOne(requested, how);
+    if (rec && out.stamp !== "") {
+      const fresh = how.network && !out.stale;
+      rec.load(out.locale, clock() - started, fresh ? "miss" : out.stale ? "stale" : "hit", fresh ? "network" : how.device ? (config.copySource ?? "cache") : "cache");
+    }
+    return out;
+  }
+
+  async function loadOne(requested: string, how: How): Promise<LoadedLocale> {
     const locale = cdnLocale(requested);
     if (!LOCALE.test(locale)) throw new Error(`lefine: "${requested}" is not a locale`);
     if (store && !restored.has(locale) && !verified.has(locale)) {
-      const copy = await fromDevice(locale);
+      const copy = await fromDevice(locale, how);
       if (copy) return copy;
     }
     const held = await manifest();
@@ -420,6 +462,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
       job.catch(() => {});
       return { ...last, stale: true };
     }
+    how.network = true;
     return job;
   }
 
@@ -474,7 +517,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
         pending = null;
       });
       await pending;
-      await Promise.all([...verified.keys()].map((locale) => load(locale).catch(() => {})));
+      await Promise.all([...verified.keys()].map((locale) => loadOne(locale, { network: false, device: false }).catch(() => {})));
     } catch {
       // offline: the copy in memory stays
     }

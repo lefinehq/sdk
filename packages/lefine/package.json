@@ -61,6 +61,10 @@
       "types": "./dist/react/index.d.ts",
       "default": "./dist/react/index.js"
     },
+    "./analytics": {
+      "types": "./dist/analytics/index.d.ts",
+      "default": "./dist/analytics/index.js"
+    },
     "./compile": {
       "types": "./dist/strings/compile.d.ts",
       "default": "./dist/strings/compile.js"

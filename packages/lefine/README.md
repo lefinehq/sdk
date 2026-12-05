@@ -59,8 +59,40 @@ error that says so.
 | `lefine/content/media` | `mediaUrl(project, mediaId, size)`: the edge URL of an image or file an upload field holds | 0.2 KB |
 | `lefine/content/config` | `defineContent`: content types in your repo, for `npx lefine content push` (diff first, never deletes) | build |
 | `lefine/content/live-preview` | `onDocumentSaved`, `ready`: follow Lefine's editor on a draft page; `/react`: `<RefreshOnSave refresh={router.refresh} />` | client |
+| `lefine/analytics` | The anonymous analytics core (no React): `createAnalytics`, `resolveAnalytics`, `bindLifecycle`, `platformFromReactNative`. Strings and Content use it for you | 2.5 KB |
 | `lefine/compile` | `compile`, `compileMessages` (server, build) | server |
 | `npx lefine` | `init`, `setup` (add Lefine to Claude Code, Cursor, VS Code, Windsurf, Codex, Gemini CLI, Zed; `--list`, `--remove`, `--doctor`), `login`, `doctor`, `apps`, `strings` (`pull`, `push`, `check`, `unused`, `missing`, `publish`, `status`, `types`, `snapshot`, `keys`, `runs`, `languages`), `import`, `migrate`, `content` (`projects`, `pages`, `page`, `publish`, `push`, `types`), `actions`, `run`, `ci trust`, `mcp`. Start with `npx lefine init` | CLI |
+
+## Privacy: anonymous analytics (on, one switch to turn it off)
+
+Strings and Content report, in batches, what the Lefine dashboard shows you: **which keys had no text in which language** (as real
+apps saw them), cache hits and misses, load time, which language was served instead of the one asked for, the platform, and which
+content types and entries are read. It is written once, in `lefine/analytics` (no React import); `lefine/react`, `lefine/next` and
+React Native only add a thin hook. Numbers are client-reported, never proof.
+
+**Sent:** the key (the app's own text id, cut at 128 characters), its namespace and language, load time in ms, cache result,
+OS family and major version (`ios/18`), the app's version, device class (`phone`, `tablet`, `desktop`), the device language, the SDK
+version, and a random number 0 to 9999 made up for the session. **Never sent:** a device id, a user id, cookies, text a person typed,
+or an IP address (the edge keeps a country code, nothing finer). Every field is allow-listed or pattern-checked and clipped on the
+edge too. The browser request is `POST https://cdn.lefine.ai/v1/sdk/events` (`text/plain`, no key, no preflight).
+
+```ts
+createStrings({ project: "app_...", analytics: { workspaceId: "ws_..." } });                       // on once the workspace is named
+createStrings({ project: "app_...", analytics: { workspaceId: "ws_...", missingKeys: false } });   // one type off: missingKeys, perf
+createStrings({ project: "app_...", analytics: false });                                           // all off: nothing recorded, nothing added to the manifest request
+createContentClient({ workspaceId: "ws_...", projectId: "prj_...", analytics: { contentReads: false } });
+```
+
+How it stays quiet (each rule has a test): recording is a synchronous write that never awaits, throws, fetches or calls a loader; a
+repeat only raises a count (200 events a batch, 2,000 distinct per session); at most one flush a minute (plus page hide, never twice
+in 5 s); a failing endpoint backs off 60 s doubling to 1 h and a batch is dropped after 2 failures; an answer of 410 or
+`analytics.enabled: false` in the manifest stops it for the session; an analytics error never goes through your `onError`. Development
+(`NODE_ENV=development`) records nothing unless `sendInDevelopment: true`. The workspace can also switch it off for everyone.
+
+Frameworks: in a browser, `<StringsProvider>` flushes on page hide (a beacon) and `useLefineAnalytics()` gives `flush()` and `stop()`.
+In React Native the `appState` you give `revalidateOnForeground` also flushes when the app goes to the background; add
+`...platformFromReactNative(Platform)` to `analytics` (OS and device class cannot be read from a global there). In a Next.js
+app, `lefine.Provider` hands the browser the workspace and app id (plain JSON); the server records its own renders.
 
 ## Content in Next.js: cache, publish and draft mode
 
