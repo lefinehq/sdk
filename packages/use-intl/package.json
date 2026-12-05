@@ -72,7 +72,7 @@
     }
   },
   "devDependencies": {
-    "@types/react": "^19.3.1",
+    "@types/react": "^19.3.3",
     "@tanstack/react-router": "^1.170.46",
     "react": "^19.3.1",
     "use-intl": "^4.15.1",
