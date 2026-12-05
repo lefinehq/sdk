@@ -138,6 +138,8 @@ const MODEL = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const ENTRY = /^[a-z]+_[a-z0-9]{1,64}$/i;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the point
 const CONTROL = /[\u0000-\u001f\u007f]/;
+/** A key that looks like a person's data (an email address, nine digits in a row) is an app that passed a value where a key belongs: never sent. The edge applies the same rule. */
+export const LOOKS_PERSONAL = /\S+@\S+\.\S+|\d{9,}/;
 
 function isDevelopment(): boolean {
   try {
@@ -373,6 +375,8 @@ export function createAnalytics(config: AnalyticsConfig, runtime: AnalyticsRunti
       return {
         missingKey(namespace, key, locale) {
           if (!allowed(app, "missingKeys")) return;
+          // The whole key, before it is split at its first dot: "Hello ali@example.com" would otherwise leave only "com".
+          if (LOOKS_PERSONAL.test(key)) return;
           const split = splitKey(namespace, key);
           const k = split.key.slice(0, MAX_KEY);
           const lc = locale.toLowerCase();

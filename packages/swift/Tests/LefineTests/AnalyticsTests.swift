@@ -97,6 +97,16 @@ final class AnalyticsCoreTests: XCTestCase {
         XCTAssertEqual(a.pending, 1)
     }
 
+    func testDropsAKeyThatLooksLikePersonalData() {
+        let a = make(send: FakeSend(), clock: TestClock())
+        a.missingKey(table: "Localizable", key: "Hello ali@example.com", locale: "tr")
+        a.missingKey(table: "Localizable", key: "call 905321234567", locale: "tr")
+        XCTAssertEqual(a.pending, 0)
+        a.missingKey(table: "Localizable", key: "billing.2024.title", locale: "tr")
+        a.missingKey(table: "Localizable", key: "Hello world", locale: "tr")
+        XCTAssertEqual(a.pending, 2)
+    }
+
     func testCapsWaitingEventsAt200() async {
         let send = FakeSend(), clock = TestClock()
         let a = make(send: send, clock: clock)

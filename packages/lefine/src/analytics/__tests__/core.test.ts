@@ -40,6 +40,17 @@ describe("recording", () => {
     expect(analytics.pending).toBe(1);
   });
 
+  it("never records a key that looks like personal data (an email address, nine digits in a row)", () => {
+    const { analytics } = setup();
+    const app = analytics.forApp(APP);
+    app.missingKey(undefined, "Hello ali@example.com", "de");
+    app.missingKey(undefined, "call 905321234567", "de");
+    expect(analytics.pending).toBe(0);
+    app.missingKey(undefined, "billing.2024.title", "de");
+    app.missingKey(undefined, "Hello world", "de");
+    expect(analytics.pending).toBe(2);
+  });
+
   it("dedupes per session: a repeat only raises count, and once sent a key is not recorded again", async () => {
     const { analytics, sent, advance } = setup();
     const app = analytics.forApp(APP);
