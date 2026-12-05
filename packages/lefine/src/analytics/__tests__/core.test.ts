@@ -75,11 +75,23 @@ describe("recording", () => {
     expect(splitKey(undefined, "plain")).toEqual({ key: "plain" });
   });
 
-  it("cuts a key at 128 characters", async () => {
+  it("drops a key over 128 characters instead of cutting it, so an email across the cut is never sent", async () => {
     const { analytics, sent } = setup();
-    analytics.forApp(APP).missingKey("n", "k".repeat(300), "de");
+    const app = analytics.forApp(APP);
+    app.missingKey("n", "k".repeat(129), "de");
+    app.missingKey("n", `${"a".repeat(120)}.ali@example.com`, "de");
+    expect(analytics.pending).toBe(0);
+    app.missingKey("n", "k".repeat(128), "de");
     await analytics.flush();
     expect((sent[0]!.body.events[0]!.key as string).length).toBe(128);
+  });
+
+  it("refuses a very long key before the personal-data regex can backtrack", () => {
+    const { analytics } = setup();
+    const t0 = performance.now();
+    analytics.forApp(APP).missingKey(undefined, "a".repeat(100_000), "de");
+    expect(performance.now() - t0).toBeLessThan(100);
+    expect(analytics.pending).toBe(0);
   });
 
   it("caps waiting events at 200 and distinct events per session at 2000", async () => {

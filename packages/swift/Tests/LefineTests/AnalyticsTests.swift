@@ -93,7 +93,11 @@ final class AnalyticsCoreTests: XCTestCase {
         a.missingKey(table: "Localizable", key: "k", locale: "not a locale!")
         a.load(locale: "tr", ms: .nan, cache: .hit, source: .cache)
         XCTAssertEqual(a.pending, 0)
-        a.missingKey(table: "Localizable", key: String(repeating: "k", count: 300), locale: "tr")
+        // Over 128 is dropped, never cut (an email across the cut would slip past the check).
+        a.missingKey(table: "Localizable", key: String(repeating: "k", count: 129), locale: "tr")
+        a.missingKey(table: "Localizable", key: String(repeating: "a", count: 120) + ".ali@example.com", locale: "tr")
+        XCTAssertEqual(a.pending, 0)
+        a.missingKey(table: "Localizable", key: String(repeating: "k", count: 128), locale: "tr")
         XCTAssertEqual(a.pending, 1)
     }
 

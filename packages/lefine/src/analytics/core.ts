@@ -139,7 +139,11 @@ const ENTRY = /^[a-z]+_[a-z0-9]{1,64}$/i;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the point
 const CONTROL = /[\u0000-\u001f\u007f]/;
 /** A key that looks like a person's data (an email address, nine digits in a row) is an app that passed a value where a key belongs: never sent. The edge applies the same rule. */
-export const LOOKS_PERSONAL = /\S+@\S+\.\S+|\d{9,}/;
+// Same rule as the edge (apps/edge/src/sdk-events.ts): no overlapping quantifiers around "@", and it only ever sees a string
+// already capped by length (security review 2026-12-05), so a long value cannot make it backtrack.
+export const LOOKS_PERSONAL = /[^\s@]+@[^\s@]+\.[^\s@]+|\d{9,}/;
+/** Longest whole key (namespace + "." + key) the personal-data check reads; a longer one is dropped before the regex runs. */
+const MAX_WHOLE_KEY = 256;
 
 function isDevelopment(): boolean {
   try {
@@ -376,9 +380,12 @@ export function createAnalytics(config: AnalyticsConfig, runtime: AnalyticsRunti
         missingKey(namespace, key, locale) {
           if (!allowed(app, "missingKeys")) return;
           // The whole key, before it is split at its first dot: "Hello ali@example.com" would otherwise leave only "com".
-          if (LOOKS_PERSONAL.test(key)) return;
+          // Length first, so the regex only ever sees a bounded string.
+          if (key.length > MAX_WHOLE_KEY || LOOKS_PERSONAL.test(key)) return;
           const split = splitKey(namespace, key);
-          const k = split.key.slice(0, MAX_KEY);
+          // Over 128 is dropped, never cut: the edge refuses it too, and a cut key would name a different text.
+          if (split.key.length > MAX_KEY) return;
+          const k = split.key;
           const lc = locale.toLowerCase();
           if (!k || CONTROL.test(k) || !LOCALE.test(lc)) return;
           const ns = split.namespace && NAMESPACE.test(split.namespace) ? split.namespace : undefined;

@@ -69,7 +69,8 @@ enum LoadSource: String { case network, cache, bundle }
 private let namespacePattern = try! NSRegularExpression(pattern: "^[A-Za-z0-9_.-]{1,64}$")
 private let localeEventPattern = try! NSRegularExpression(pattern: "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,3}$")
 /// A key that looks like a person's data (an email address, nine digits in a row) is an app that passed a value where a key belongs: never sent. The edge applies the same rule.
-private let personalPattern = try! NSRegularExpression(pattern: "\\S+@\\S+\\.\\S+|\\d{9,}")
+// Same rule as the edge and the JS core: no overlapping quantifiers around "@", and it only runs on a key already capped by length.
+private let personalPattern = try! NSRegularExpression(pattern: "[^\\s@]+@[^\\s@]+\\.[^\\s@]+|\\d{9,}")
 private let appVersionPattern = try! NSRegularExpression(pattern: "^[0-9A-Za-z][0-9A-Za-z._+-]{0,63}$")
 
 private let maxEvents = 200
@@ -163,7 +164,10 @@ final class LefineAnalytics: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         guard allowed("missingKeys") else { return }
-        let k = String(key.prefix(maxKey))
+        // Over 128 is dropped, never cut (security review 2026-12-05): a cut could split an email so the check below misses it, and
+        // the length check first means the regex only ever sees a bounded string.
+        guard key.count <= maxKey else { return }
+        let k = key
         let lc = locale.lowercased()
         guard !k.isEmpty, !k.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7f }), !matches(personalPattern, k), matches(localeEventPattern, lc) else { return }
         var body: [String: Any] = ["event": "missing_key", "key": k, "locale": lc]
