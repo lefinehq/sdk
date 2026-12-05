@@ -38,10 +38,16 @@ public struct LefineConfig: Sendable {
     public var timeout: TimeInterval
     /// The least time between two manifest checks. `refresh(force: true)` ignores it.
     public var throttle: TimeInterval
+    /// Anonymous analytics: which keys had no text in which language, load timing, fallbacks, and OS / app version / device
+    /// class / language on the manifest request. No device id, no user id, no IP; batched at most once a minute.
+    /// `nil` turns all of it off (the manifest request then carries nothing extra). Extensions never touch the network:
+    /// they count into the App Group and the app sends. See the README privacy section and PrivacyInfo.xcprivacy.
+    public var analytics: LefineAnalyticsConfig?
 
     public init(workspaceId: String, appId: String, appGroup: String? = nil, fallbackBundle: Bundle = .main,
                 cdn: URL = URL(string: "https://cdn.lefine.ai")!, cacheDirectory: URL? = nil,
-                canFetch: Bool? = nil, timeout: TimeInterval = 10, throttle: TimeInterval = 15 * 60) {
+                canFetch: Bool? = nil, timeout: TimeInterval = 10, throttle: TimeInterval = 15 * 60,
+                analytics: LefineAnalyticsConfig? = LefineAnalyticsConfig()) {
         self.workspaceId = workspaceId
         self.appId = appId
         self.appGroup = appGroup
@@ -51,6 +57,7 @@ public struct LefineConfig: Sendable {
         self.canFetch = canFetch
         self.timeout = timeout
         self.throttle = throttle
+        self.analytics = analytics
     }
 }
 
@@ -76,6 +83,10 @@ public final class LefineStore {
     @ObservationIgnored private var lastCheck: Date?
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var listeners: [UUID: AsyncStream<LefineRefreshResult>.Continuation] = [:]
+    /// The analytics recorder; nil when `config.analytics` is nil.
+    @ObservationIgnored let analytics: LefineAnalytics?
+    @ObservationIgnored nonisolated let platform: AnalyticsPlatform?
+    @ObservationIgnored private var flushTask: Task<Void, Never>?
 
     public init(_ config: LefineConfig, locale: String? = nil, session: URLSession = .shared) {
         precondition(matches(workspaceIdPattern, config.workspaceId), "Lefine: workspaceId must be the workspace's id (ws_...)")
@@ -84,7 +95,51 @@ public final class LefineStore {
         self.session = session
         self.locale = locale ?? Locale.preferredLanguages.first ?? "en"
         self.cache = DiskCache(directory: config.cacheDirectory ?? DiskCache.directory(appId: config.appId, appGroup: config.appGroup))
+        let canFetch = config.canFetch ?? (Bundle.main.bundleURL.pathExtension != "appex")
+        if let options = config.analytics {
+            let platform = AnalyticsPlatform.detect(appVersion: options.appVersion)
+            self.platform = platform
+            let sender: LefineAnalytics.Sender = { request in
+                do {
+                    let (_, response) = try await session.data(for: request)
+                    let http = response as? HTTPURLResponse
+                    return .init(status: http?.statusCode ?? 0, retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap { TimeInterval($0) })
+                } catch let error as URLError where [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(error.code) {
+                    return .init(status: 0, retryAfter: nil, offline: true)
+                } catch {
+                    return .init(status: 0, retryAfter: nil)
+                }
+            }
+            let recorder = LefineAnalytics(config: options, workspaceId: config.workspaceId, appId: config.appId, platform: platform,
+                                           canSend: canFetch, queueDirectory: cache.directory, send: canFetch ? sender : nil)
+            // The switches of the manifest from the last launch apply from the first lookup.
+            recorder.setPolicy(cache.readManifest()?.manifest?.analytics)
+            self.analytics = recorder
+            if canFetch { Self.flushWhenLeavingForeground(recorder) }
+        } else {
+            self.analytics = nil
+            self.platform = nil
+        }
     }
+
+    /// Flush when the app goes to the background (iOS) or loses focus (macOS). By name, so no UIKit/AppKit import is needed.
+    private static func flushWhenLeavingForeground(_ recorder: LefineAnalytics) {
+        for name in ["UIApplicationDidEnterBackgroundNotification", "NSApplicationDidResignActiveNotification"] {
+            NotificationCenter.default.addObserver(forName: Notification.Name(name), object: nil, queue: nil) { [weak recorder] _ in
+                guard let recorder else { return }
+                Task { await recorder.flush(final: true) }
+            }
+        }
+    }
+
+    /// Sends the analytics that wait, if the one-a-minute rule and the backoff allow it. Does nothing in an extension or when off.
+    public func flushAnalytics() async {
+        await flushTask?.value
+        await analytics?.flush(final: true)
+    }
+
+    /// Stops analytics for this launch and drops what waits. Keeping a user's choice across launches is the app's job: pass `analytics: nil`.
+    public func stopAnalytics() { analytics?.stop() }
 
     // MARK: Lookup
 
@@ -101,9 +156,14 @@ public final class LefineStore {
 
     /// The raw text from the edge's copy, unformatted, or nil (then the fallback bundle applies).
     public func remoteText(_ key: String, table: String = "Localizable", locale: String? = nil) -> String? {
+        remoteLookup(key, table: table, locale: locale ?? self.locale)?.text
+    }
+
+    /// The edge's text and the locale of the file it came from.
+    private func remoteLookup(_ key: String, table: String, locale: String) -> (text: String, locale: String)? {
         _ = generation
-        for loc in chain(locale ?? self.locale) {
-            if let s = remoteTexts(loc)?.text(key, table: table) { return s }
+        for loc in chain(locale) {
+            if let s = remoteTexts(loc)?.text(key, table: table) { return (s, loc) }
         }
         return nil
     }
@@ -112,27 +172,43 @@ public final class LefineStore {
         let loc = cdnLocale(locale)
         let formatArgs: [CVarArg] = (count.map { [$0] } ?? []) + args
         var text: String
-        if let remote = remoteText(key, table: table, locale: loc) {
-            text = remote
+        var served: String?
+        if let remote = remoteLookup(key, table: table, locale: loc) {
+            text = remote.text
+            served = remote.locale
             if let count, ICU.hasPlural(text) { text = ICU.resolvePlurals(text, count: count, locale: loc) }
+        } else if let fallback = fallbackText(key, table: table, locale: loc) {
+            text = fallback.text
+            served = fallback.locale
         } else {
-            text = fallbackText(key, table: table, locale: loc) ?? key
+            text = key
         }
+        noteLookup(key, table: table, asked: loc, served: served)
         return formatArgs.isEmpty ? text : String(format: text, locale: Locale(identifier: loc), arguments: formatArgs)
     }
 
     /// `Bundle.main`'s compiled catalog: the `.lproj` for the locale chain, then the bundle's own development language.
-    private func fallbackText(_ key: String, table: String, locale: String) -> String? {
+    /// What a lookup says to the analytics: nothing found at all, or found only in a language outside the one asked for (the
+    /// source language), is a missing key for `asked` (and the second is a fallback). A parent language (`pt-br` → `pt`) is not.
+    /// One synchronous write into a queue: it never calls back into the store, so it cannot change a result or cause a render.
+    private func noteLookup(_ key: String, table: String, asked: String, served: String?) {
+        guard let analytics else { return }
+        if let served, localeChain(asked).contains(served) { return }
+        analytics.missingKey(table: table, key: key, locale: asked)
+        if let served { analytics.fallback(from: asked, to: served) }
+    }
+
+    private func fallbackText(_ key: String, table: String, locale: String) -> (text: String, locale: String)? {
         let bundle = config.fallbackBundle
         let miss = "\u{1}lefine-miss\u{1}"
         let byLower = Dictionary(bundle.localizations.map { (cdnLocale($0), $0) }, uniquingKeysWith: { a, _ in a })
         for loc in chain(locale) {
             guard let name = byLower[loc], let path = bundle.path(forResource: name, ofType: "lproj"), let lproj = Bundle(path: path) else { continue }
             let s = lproj.localizedString(forKey: key, value: miss, table: table)
-            if s != miss { return s }
+            if s != miss { return (s, loc) }
         }
         let s = bundle.localizedString(forKey: key, value: miss, table: table)
-        return s == miss ? nil : s
+        return s == miss ? nil : (s, sourceLocale())
     }
 
     /// Exact, language+script, language (script-aware), then the app's source language.
@@ -152,8 +228,15 @@ public final class LefineStore {
 
     private func remoteTexts(_ locale: String) -> Texts? {
         if let hit = remote[locale] { return hit }
+        let started = DispatchTime.now().uptimeNanoseconds
         let texts = cache.readLocale(locale).flatMap { Texts(json: $0.data) }
         remote[locale] = .some(texts)
+        // A copy read from the device (the first time this launch), or the active language answered from the app's bundle.
+        if texts != nil {
+            analytics?.load(locale: locale, ms: Double(DispatchTime.now().uptimeNanoseconds - started) / 1e6, cache: .hit, source: .cache)
+        } else if locale == cdnLocale(self.locale) {
+            analytics?.load(locale: locale, ms: 0, cache: .miss, source: .bundle)
+        }
         return texts
     }
 
@@ -187,6 +270,7 @@ public final class LefineStore {
     /// Forgets what is in memory so the next lookup reads the cache again: for an extension, on each appearance, to
     /// pick up a release the app fetched meanwhile.
     public func reload() {
+        analytics?.persistExtensionCounts()
         remote.removeAll()
         source = nil
         generation += 1
@@ -215,6 +299,8 @@ public final class LefineStore {
         let result = await task.value
         running = nil
         lastCheck = Date()
+        // The app sends what it counted (and what its extensions counted); the recorder keeps the one-a-minute rule. Never awaited here.
+        if let analytics { flushTask = Task { await analytics.flush() } }
         if case .failed = result { failures += 1 } else { failures = 0 }
         switch result {
         case .updated, .unpublished: for l in listeners.values { l.yield(result) }
@@ -235,6 +321,7 @@ public final class LefineStore {
             let status = http?.statusCode ?? 0
             if status == 304, let held = saved?.manifest {
                 manifest = held
+                analytics?.setPolicy(held.analytics)
             } else if status == 404, isUnpublished(data) {
                 cache.removeLocales()
                 cache.writeManifest(.init(manifest: nil, etag: nil, unpublished: true))
@@ -246,6 +333,7 @@ public final class LefineStore {
                     manifest = held // An older copy from a cache on the way: keep ours.
                 } else {
                     manifest = fresh
+                    analytics?.setPolicy(fresh.analytics)
                     cache.writeManifest(.init(manifest: fresh, etag: http?.value(forHTTPHeaderField: "ETag"), unpublished: nil))
                     source = nil
                 }
@@ -263,6 +351,7 @@ public final class LefineStore {
         }
         let stamp = "\(version):\(sha)"
         if cache.readLocale(locale)?.stamp == stamp { return .unchanged }
+        let downloadStarted = DispatchTime.now().uptimeNanoseconds
         do {
             let req = URLRequest(url: fileURL(version: version, locale: locale), timeoutInterval: config.timeout)
             let (data, response) = try await session.data(for: req)
@@ -276,18 +365,22 @@ public final class LefineStore {
             BundleWriter.prune(cache: cache.directory, locale: locale, keep: stamp)
             remote[locale] = .some(texts)
             generation += 1
+            analytics?.load(locale: locale, ms: Double(DispatchTime.now().uptimeNanoseconds - downloadStarted) / 1e6, cache: .miss, source: .network)
             return .updated(locale: locale)
         } catch {
             return .failed("\(locale): \(error.localizedDescription)")
         }
     }
 
-    /// `{cdn}/{workspaceId}/{appId}/manifest.json?sdk=swift/0.1.0&env=ios&rev=3`. Only the manifest carries the query;
+    /// `{cdn}/{workspaceId}/{appId}/manifest.json?sdk=swift/0.1.0&env=ios&rev=3&os=ios/18&app=2.4.1&dev=phone&loc=pt-BR` (the last four
+    /// only with analytics on). Only the manifest carries the query;
     /// it is what the edge counts per SDK and platform.
     nonisolated func manifestURL(revision: Int?) -> URL {
         var c = URLComponents(url: appRoot.appendingPathComponent("manifest.json"), resolvingAgainstBaseURL: false)!
         var q = [URLQueryItem(name: "sdk", value: "swift/\(lefineSDKVersion)"), URLQueryItem(name: "env", value: platformEnv)]
         if let revision { q.append(URLQueryItem(name: "rev", value: String(revision))) }
+        // os, app version, device class and device language: only when analytics are on.
+        q.append(contentsOf: platform?.queryItems ?? [])
         c.queryItems = q
         return c.url!
     }

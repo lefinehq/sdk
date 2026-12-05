@@ -18,6 +18,8 @@ struct Manifest: Codable, Equatable {
     var files: [String: File]?
     var revision: Int?
     var version: String?
+    /// What the app may report (`{ enabled, missingKeys, perf, contentReads }`); absent means all on.
+    var analytics: AnalyticsPolicy?
 }
 
 /// The edge's spelling of a locale: trimmed, lowercase, dashes. `pt_BR`, `pt-BR` and ` PT-br` are one language.

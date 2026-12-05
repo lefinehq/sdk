@@ -10,7 +10,8 @@ let package = Package(
         .library(name: "Lefine", targets: ["Lefine"]),
     ],
     targets: [
-        .target(name: "Lefine"),
+        // PrivacyInfo.xcprivacy: Apple reads it from the framework's resource bundle (privacy manifest for the analytics, see README).
+        .target(name: "Lefine", resources: [.process("PrivacyInfo.xcprivacy")]),
         .testTarget(name: "LefineTests", dependencies: ["Lefine"], resources: [.process("Localized"), .copy("Fixtures")]),
     ]
 )

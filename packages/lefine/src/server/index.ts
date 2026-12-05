@@ -4,6 +4,7 @@ import { compileMessages } from "../strings/compile.js";
 import { devOnError } from "../strings/dev.js";
 import type { FormatError, Formats } from "../strings/format.js";
 import type { MessageTree } from "../strings/ir.js";
+import { bindLifecycle, resolveAnalytics, type AnalyticsConfig } from "../analytics/core.js";
 import { createStringsLoader, DEFAULT_CDN_URL, type AppStateLike, type StringsStorage, type StringsUpdate } from "../strings/loader.js";
 
 export type { AppStateLike, StringsStorage, StringsUpdate };
@@ -42,6 +43,13 @@ export interface ServerConfig {
   revalidateOnForeground?: { appState: AppStateLike; minIntervalMs?: number };
   /** A new release replaced a language's texts: call `load` again and set the new props. */
   onUpdate?: (update: StringsUpdate) => void;
+  /**
+   * Anonymous SDK analytics, on by default once `workspaceId` is set: missing keys per language, load time and cache use, and
+   * the platform (OS, app version, device class, language) on the manifest request. No device id, no user id, no IP; batched
+   * at most once a minute; `false` turns all of it off (the manifest request then carries nothing extra). Per-event switches:
+   * `{ missingKeys, perf }`. What is sent and the rules: https://github.com/lefinehq/lefine docs/sdk-analytics.md
+   */
+  analytics?: AnalyticsConfig | false;
 }
 
 /** What `npx lefine strings snapshot` writes: the manifest and each language's verified file, by storage key. */
@@ -76,6 +84,16 @@ export interface StringsProps {
   formats?: Formats;
   /** Development only: for the "strings updated" toast. */
   live?: { base: string; revision: number };
+  /** For the browser's own analytics (plain JSON): the workspace, the app and the switches. Absent when analytics are off. */
+  analytics?: ClientAnalytics;
+}
+
+/** What a browser needs to record missing keys for this app. Never a function: it crosses the server/client boundary. */
+export interface ClientAnalytics {
+  workspaceId: string;
+  app: string;
+  missingKeys?: boolean;
+  endpoint?: string;
 }
 
 /** Shared with lefine/next, which passes Next's fetch and lets Next's data cache hold the manifest. */
@@ -88,7 +106,13 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
   const { wrap = (t) => t, ...loaderOptions } = options;
   const storage = config.storage ?? (config.snapshot ? snapshotStorage(config.snapshot) : undefined);
   const compiled = new Map<string, MessageTree>();
+  const analytics = resolveAnalytics(config.analytics);
+  const recorder = analytics?.forApp(config.project);
+  // React Native: the AppState the app gave for foreground revalidation also tells us when it leaves the foreground (flush).
+  if (analytics && config.revalidateOnForeground) bindLifecycle(analytics, { appState: config.revalidateOnForeground.appState });
   const loader = createStringsLoader({
+    analytics,
+    copySource: config.storage === undefined && config.snapshot ? "bundle" : "cache",
     project: config.project,
     cdnBaseUrl: config.cdn ?? DEFAULT_CDN_URL,
     storage,
@@ -120,6 +144,10 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
   return {
     timeZone,
     messages,
+    /** The analytics of this app (null when off): `flush()` it where the process ends, or bind a lifecycle (lefine/analytics). */
+    analytics,
+    /** Report that a language was served instead of the one asked for (the app's own fallback), for the fallback numbers. */
+    fallback: (from: string, to: string) => recorder?.fallback(from, to),
     /** Check the edge now for the loaded languages (what the foreground listener runs). */
     revalidate: loader.revalidate,
     /** Stop the foreground listener. */
@@ -128,7 +156,7 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
     /** `const t = await strings.getStrings(locale, "home")`; `t("title")`, `t.rich("terms", { a })`. */
     async getStrings<N extends Namespace | undefined = undefined>(locale: string, namespace?: N): Promise<Translator<KeyOf<N>, N>> {
       const tree = await messages(locale);
-      return wrap(createTranslator<N>({ locale, messages: tree, namespace, timeZone, formats: config.formats, onError: config.onError ?? devOnError(locale) }));
+      return wrap(createTranslator<N>({ locale, messages: tree, namespace, timeZone, formats: config.formats, onError: config.onError ?? devOnError(locale), onMissing: recorder ? (ns, key) => recorder.missingKey(ns, key, locale) : undefined }));
     },
 
     /** For the browser: only these namespaces, as props for `<StringsProvider>` (from a route loader). */
@@ -137,6 +165,8 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
       const picked: MessageTree = {};
       for (const name of namespaces) if (tree[name] !== undefined) picked[name] = tree[name]!;
       const props: StringsProps = { locale, messages: picked, timeZone, ...(config.formats ? { formats: config.formats } : {}) };
+      const browser = clientAnalytics(config);
+      if (browser) props.analytics = browser;
       if (process.env.NODE_ENV !== "production") {
         // Development only: the provider tells you when a publish lands (react/dev-toast.ts). A production build drops it.
         const revision = (await loader.manifest()).revision;
@@ -184,6 +214,13 @@ export interface Language {
  */
 export function createStrings(config: ServerConfig) {
   // With a snapshot, a render never waits for the edge: what is kept is served and refreshed in the background.
-  const { getStrings, load, texts, languages, revalidate, dispose } = createCore(config, { manifestTtlMs: 60_000, staleWhileRevalidate: config.snapshot !== undefined });
-  return { getStrings, load, texts, languages, revalidate, dispose };
+  const { getStrings, load, texts, languages, revalidate, dispose, analytics, fallback } = createCore(config, { manifestTtlMs: 60_000, staleWhileRevalidate: config.snapshot !== undefined });
+  return { getStrings, load, texts, languages, revalidate, dispose, analytics, fallback };
+}
+
+/** The slice of the config a browser can use: only when analytics are on and the workspace is known. */
+function clientAnalytics(config: ServerConfig): ClientAnalytics | undefined {
+  const a = config.analytics;
+  if (a === false || !a?.workspaceId || a.missingKeys === false) return undefined;
+  return { workspaceId: a.workspaceId, app: config.project, ...(a.endpoint ? { endpoint: a.endpoint } : {}) };
 }

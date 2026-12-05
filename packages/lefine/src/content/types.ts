@@ -17,6 +17,8 @@ export interface ContentManifest {
   sourceLocale?: string;
   /** Where a missing translation reads from; null when fallback is off. Absent before #67. */
   fallbackLocale?: string | null;
+  /** What the SDK may report (`{ enabled, missingKeys, perf, contentReads }`); absent means all on. */
+  analytics?: unknown;
   /** `{ [locale]: { [collectionSlug]: file } }`. A language or content type with no live page is absent. */
   files: Record<string, Record<string, ContentManifestFile>>;
 }

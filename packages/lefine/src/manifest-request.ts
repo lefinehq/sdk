@@ -1,7 +1,20 @@
 import { SDK_VERSION } from "./version.js";
 
-export function manifestUrl(base: string, runtime: string, revision?: number): string {
-  return `${base}/manifest.json?sdk=${runtime}/${SDK_VERSION}&env=${sdkEnvironment()}${Number.isInteger(revision) ? `&rev=${revision}` : ""}`;
+/** The platform fields a manifest request may carry (os, app version, device class, device language). Absent when the app opted out. */
+export interface ManifestPlatform {
+  os?: string;
+  appVersion?: string;
+  device?: string;
+  locale?: string;
+}
+
+export function manifestUrl(base: string, runtime: string, revision?: number, platform?: ManifestPlatform): string {
+  const extra = platform
+    ? [["os", platform.os], ["app", platform.appVersion], ["dev", platform.device], ["loc", platform.locale]]
+        .flatMap(([name, value]) => (value ? [`&${name}=${encodeURIComponent(value.slice(0, 64))}`] : []))
+        .join("")
+    : "";
+  return `${base}/manifest.json?sdk=${runtime}/${SDK_VERSION}&env=${sdkEnvironment()}${Number.isInteger(revision) ? `&rev=${revision}` : ""}${extra}`;
 }
 
 // Globals read through globalThis, so a missing one is undefined instead of a ReferenceError.
@@ -17,7 +30,7 @@ export function sdkRuntime(): "js" | "react-native" {
 }
 
 /** Where the SDK runs, for the edge's request counts (#178). Bun and Node are "server"; never throws. */
-function sdkEnvironment(): "browser" | "rn" | "edge" | "server" {
+export function sdkEnvironment(): "browser" | "rn" | "edge" | "server" {
   try {
     if (g.navigator?.product === "ReactNative") return "rn";
     if (g.document) return "browser";
