@@ -1,5 +1,0 @@
----
-"lefine": minor
----
-
-Anonymous SDK analytics, built once in a framework-free core (`lefine/analytics`). Strings and Content report, in batches of at most one a minute, which keys had no text in which language, cache hits, load time and the platform (OS, app version, device class, language on the manifest request), and Content reads. No device id, no user id, no IP; allow-listed fields. `analytics: false` turns it all off, `missingKeys`, `perf` and `contentReads` switch one type; the manifest's `analytics` field and an answer of 410 stop it for the session. Recording never awaits, throws or fetches, repeats only raise a count, a failing endpoint backs off 60 s doubling to 1 h, and an analytics error never goes through `onError`. `lefine/react` adds `useLefineAnalytics()` and flushes on page hide; the core loads as its own chunk. `createTranslator` takes `onMissing`. Development records nothing unless `sendInDevelopment: true`. Needs `workspaceId` for Strings (Content already has it). README: privacy section.
