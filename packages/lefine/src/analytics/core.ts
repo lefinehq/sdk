@@ -18,6 +18,7 @@
  * Not here on purpose: the strings and content loaders are never called from this file.
  */
 
+import { clientInfoHeaders } from "../client-info.js";
 import { sdkEnvironment, sdkRuntime } from "../manifest-request.js";
 import { SDK_VERSION } from "../version.js";
 
@@ -258,7 +259,7 @@ export function createAnalytics(config: AnalyticsConfig, runtime: AnalyticsRunti
     const res = await doFetch(url, {
       method: "POST",
       body,
-      headers: { "Content-Type": "text/plain" },
+      headers: { "Content-Type": "text/plain", ...clientInfoHeaders() },
       keepalive: true,
       credentials: "omit",
       cache: "no-store",

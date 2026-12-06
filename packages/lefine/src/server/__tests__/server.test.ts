@@ -122,7 +122,8 @@ describe("lefine/server: strings for any React SSR app (TanStack Start first)", 
       // +~150 B 2026-12-02 for the manifest's sdk/env/rev signal and "unpublished" handling (lefine#178), measured at 9839 B.
       // +~2.9 KB 2026-12-05 for the analytics core (lefine/analytics: queue, dedupe, backoff, platform), measured at 12726 B. It is
       // one module shared by strings and content; the React client loads it as its own chunk (react/size.test.ts).
-      expect(gz).toBeLessThan(13056);
+      // +~50 B 2026-12-06 for X-Client-Info (client-info.ts: runtime detection), measured at 13101 B.
+      expect(gz).toBeLessThan(13184);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

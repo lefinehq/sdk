@@ -8,6 +8,7 @@
 // for 60 s (the edge's own max-age). The body is kept as text: the loader checks its sha256.
 
 import { unstable_cache } from "next/cache";
+import { clientInfoHeaders } from "../client-info.js";
 import { isUnpublished } from "../manifest-request.js";
 import { TAG } from "./revalidate.js";
 
@@ -24,7 +25,7 @@ const MAX_MANIFESTS = 100;
 const manifests = new Map<string, Got & { etag: string; revision?: number }>();
 
 const get = async (url: string, etag?: string): Promise<Got> => {
-  const res = await fetch(url, etag ? { headers: { "If-None-Match": etag } } : undefined);
+  const res = await fetch(url, { headers: { ...clientInfoHeaders(), ...(etag ? { "If-None-Match": etag } : {}) } });
   return { status: res.status, body: await res.text(), type: res.headers.get("content-type"), etag: res.headers.get("etag") };
 };
 
