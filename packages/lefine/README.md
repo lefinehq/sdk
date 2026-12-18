@@ -74,7 +74,8 @@ React Native only add a thin hook. Numbers are client-reported, never proof.
 OS family and major version (`ios/18`), the app's version, device class (`phone`, `tablet`, `desktop`), the device language, the SDK
 version, and a random number 0 to 9999 made up for the session. **Never sent:** a device id, a user id, cookies, text a person typed,
 or an IP address (the edge keeps a country code, nothing finer). Every field is allow-listed or pattern-checked and clipped on the
-edge too. The browser request is `POST https://cdn.lefine.ai/v1/sdk/events` (`text/plain`, no key, no preflight).
+edge too. The browser request is `POST https://cdn.lefine.ai/v1/sdk/events` (`text/plain`, no key, no preflight); with `cdn` set
+(a local or staging edge) it goes to `{cdn}/v1/sdk/events` instead, never to production.
 
 ```ts
 createStrings({ project: "app_...", analytics: { workspaceId: "ws_..." } });                       // on once the workspace is named
