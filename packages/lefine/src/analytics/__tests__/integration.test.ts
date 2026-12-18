@@ -143,7 +143,8 @@ describe("strings: createStrings with analytics", () => {
     const e = edge();
     const on = createStrings({ project: e.app, cdn: "https://cdn.test", analytics: { workspaceId: e.ws } });
     const props = await on.load("tr", ["nav"]);
-    expect(JSON.parse(JSON.stringify(props)).analytics).toEqual({ workspaceId: e.ws, app: e.app });
+    // `cdn` is set, so the browser reports to that edge too.
+    expect(JSON.parse(JSON.stringify(props)).analytics).toEqual({ workspaceId: e.ws, app: e.app, endpoint: "https://cdn.test/v1/sdk/events" });
     const off = createStrings({ project: e.app, cdn: "https://cdn.test", analytics: false });
     expect((await off.load("tr", ["nav"])).analytics).toBeUndefined();
     const noKeys = createStrings({ project: e.app, cdn: "https://cdn.test", analytics: { workspaceId: e.ws, missingKeys: false } });
@@ -224,5 +225,45 @@ describe("content: createContentClient with analytics", () => {
     const content = createContentClient({ ...PROJECT, cdnUrl: CDN, analytics: false, fetch: (input, init) => (seen.push(input), fake.fetch(input, init)) });
     await content.list("posts", { locale: "en" });
     expect(seen.find((u) => u.includes("manifest.json"))).not.toMatch(/[&?](os|app|dev|loc)=/);
+  });
+});
+
+describe("the events endpoint follows the app's edge (cdn)", () => {
+  it("without `endpoint`, Strings reports to {cdn}/v1/sdk/events, on the server and in the browser props", async () => {
+    const e = edge();
+    const posts: string[] = [];
+    const inner = globalThis.fetch;
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => (init?.method === "POST" && posts.push(String(input)), inner(input, init))) as typeof fetch;
+    // A trailing slash on `cdn` is not doubled.
+    const strings = createStrings({ project: e.app, cdn: "http://localhost:8787/", analytics: { workspaceId: e.ws } });
+    const t = await strings.getStrings("tr", "nav");
+    t("nope");
+    await strings.analytics!.flush();
+    expect(e.batches).toHaveLength(1);
+    expect(posts).toEqual(["http://localhost:8787/v1/sdk/events"]);
+    expect((await strings.load("tr", ["nav"])).analytics?.endpoint).toBe("http://localhost:8787/v1/sdk/events");
+  });
+
+  it("an endpoint the app sets wins; without `cdn` it is production", async () => {
+    const { DEFAULT_EVENTS_URL, eventsUrlOf, onEdge } = await import("../core.js");
+    expect(DEFAULT_EVENTS_URL).toBe("https://cdn.lefine.ai/v1/sdk/events");
+    expect(eventsUrlOf(undefined)).toBe(DEFAULT_EVENTS_URL);
+    expect(eventsUrlOf("https://staging.cdn.test/cdn//")).toBe("https://staging.cdn.test/cdn/v1/sdk/events");
+    expect(onEdge({ workspaceId: "ws_a" }, "http://localhost:8787/cdn")).toEqual({ workspaceId: "ws_a", endpoint: "http://localhost:8787/cdn/v1/sdk/events" });
+    expect(onEdge({ workspaceId: "ws_a", endpoint: "https://mine.test/e" }, "http://localhost:8787/cdn")).toEqual({ workspaceId: "ws_a", endpoint: "https://mine.test/e" });
+    expect(onEdge({ workspaceId: "ws_a" }, undefined)).toEqual({ workspaceId: "ws_a" });
+    expect(onEdge(false, "http://localhost:8787/cdn")).toBe(false);
+  });
+
+  it("without `endpoint`, Content reads are counted for {cdnUrl}/v1/sdk/events", async () => {
+    const { resolveAnalytics } = await import("../index.js");
+    const onEdgeHub = resolveAnalytics({ workspaceId: PROJECT.workspaceId, endpoint: `${CDN}/v1/sdk/events` })!;
+    const prodHub = resolveAnalytics({ workspaceId: PROJECT.workspaceId })!;
+    const [before, prodBefore] = [onEdgeHub.pending, prodHub.pending];
+    const fake = createFakeEdge();
+    const content = createContentClient({ ...PROJECT, cdnUrl: CDN, fetch: fake.fetch, analytics: { ...platform } });
+    await content.list("posts", { locale: "de" });
+    expect(onEdgeHub.pending).toBeGreaterThan(before);
+    expect(prodHub.pending).toBe(prodBefore);
   });
 });

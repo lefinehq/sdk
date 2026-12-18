@@ -4,7 +4,7 @@ import { compileMessages } from "../strings/compile.js";
 import { devOnError } from "../strings/dev.js";
 import type { FormatError, Formats } from "../strings/format.js";
 import type { MessageTree } from "../strings/ir.js";
-import { bindLifecycle, resolveAnalytics, type AnalyticsConfig } from "../analytics/core.js";
+import { bindLifecycle, onEdge, resolveAnalytics, type AnalyticsConfig } from "../analytics/core.js";
 import { createStringsLoader, DEFAULT_CDN_URL, type AppStateLike, type StringsStorage, type StringsUpdate } from "../strings/loader.js";
 
 export type { AppStateLike, StringsStorage, StringsUpdate };
@@ -106,7 +106,8 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
   const { wrap = (t) => t, ...loaderOptions } = options;
   const storage = config.storage ?? (config.snapshot ? snapshotStorage(config.snapshot) : undefined);
   const compiled = new Map<string, MessageTree>();
-  const analytics = resolveAnalytics(config.analytics);
+  // Events go to the edge the texts come from (`cdn`): a local or staging app never reports to production.
+  const analytics = resolveAnalytics(onEdge(config.analytics, config.cdn));
   const recorder = analytics?.forApp(config.project);
   // React Native: the AppState the app gave for foreground revalidation also tells us when it leaves the foreground (flush).
   if (analytics && config.revalidateOnForeground) bindLifecycle(analytics, { appState: config.revalidateOnForeground.appState });
@@ -220,7 +221,7 @@ export function createStrings(config: ServerConfig) {
 
 /** The slice of the config a browser can use: only when analytics are on and the workspace is known. */
 function clientAnalytics(config: ServerConfig): ClientAnalytics | undefined {
-  const a = config.analytics;
+  const a = onEdge(config.analytics, config.cdn);
   if (a === false || !a?.workspaceId || a.missingKeys === false) return undefined;
   return { workspaceId: a.workspaceId, app: config.project, ...(a.endpoint ? { endpoint: a.endpoint } : {}) };
 }

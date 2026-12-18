@@ -2,7 +2,7 @@
  * `createContentClient`: published pages from the edge, or drafts in preview. One client per project; keep it at module level so
  * its manifest and file cache are shared between requests.
  */
-import { resolveAnalytics, type AnalyticsConfig } from "../analytics/core.js";
+import { onEdge, resolveAnalytics, type AnalyticsConfig } from "../analytics/core.js";
 import { createEdgeReader, type FetchInit, type FetchLike } from "./edge.js";
 import { cdnLocale } from "../locale.js";
 import { localeChain } from "./locale.js";
@@ -123,7 +123,8 @@ export function createContentClient<M extends object = ContentModels>(
     };
   }
 
-  const analytics = resolveAnalytics(config.analytics === false ? false : { ...config.analytics, workspaceId: config.workspaceId });
+  // Content reads are reported to the edge the content comes from (`cdnUrl`), never to production from a local or staging edge.
+  const analytics = resolveAnalytics(config.analytics === false ? false : onEdge({ ...config.analytics, workspaceId: config.workspaceId }, config.cdnUrl));
   const reads = analytics?.forProject(config.projectId);
   const edge = createEdgeReader({
     platform: analytics?.platform,

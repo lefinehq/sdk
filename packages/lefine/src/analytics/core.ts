@@ -23,6 +23,20 @@ import { SDK_VERSION } from "../version.js";
 
 export const DEFAULT_EVENTS_URL = "https://cdn.lefine.ai/v1/sdk/events";
 
+/** The events endpoint of an edge: `{cdn}/v1/sdk/events`. Production only when no edge is given. */
+export function eventsUrlOf(cdn: string | undefined): string {
+  return cdn ? `${cdn.replace(/\/+$/, "")}/v1/sdk/events` : DEFAULT_EVENTS_URL;
+}
+
+/**
+ * The config with its endpoint on the app's own edge: an app pointed at a local or staging edge (`cdn`) reports there, never to
+ * production. An endpoint the app set itself wins.
+ */
+export function onEdge<T extends AnalyticsConfig>(config: T | false | undefined, cdn: string | undefined): T | false | undefined {
+  if (!config || config.endpoint || !cdn) return config;
+  return { ...config, endpoint: eventsUrlOf(cdn) };
+}
+
 /** The endpoint's own limits (apps/edge/src/sdk-events.ts). */
 const MAX_EVENTS = 200;
 const MAX_SEEN = 2_000;
@@ -66,7 +80,7 @@ export interface AnalyticsConfig extends Platform {
   missingKeys?: boolean;
   perf?: boolean;
   contentReads?: boolean;
-  /** Another endpoint (local or staging). Default https://cdn.lefine.ai/v1/sdk/events. */
+  /** Another endpoint. Default `{cdn}/v1/sdk/events` of the app's edge, so https://cdn.lefine.ai/v1/sdk/events unless `cdn` is set. */
   endpoint?: string;
   /** Development (`NODE_ENV=development`) records nothing, so your own testing does not count as users. `true` records anyway. */
   sendInDevelopment?: boolean;
