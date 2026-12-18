@@ -37,7 +37,7 @@ export function onEdge<T extends AnalyticsConfig>(config: T | false | undefined,
   return { ...config, endpoint: eventsUrlOf(cdn) };
 }
 
-/** The endpoint's own limits (apps/edge/src/sdk-events.ts). */
+/** The limits the events endpoint itself enforces (it refuses a larger batch). */
 const MAX_EVENTS = 200;
 const MAX_SEEN = 2_000;
 const MAX_KEY = 128;
@@ -153,7 +153,7 @@ const ENTRY = /^[a-z]+_[a-z0-9]{1,64}$/i;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: the point
 const CONTROL = /[\u0000-\u001f\u007f]/;
 /** A key that looks like a person's data (an email address, nine digits in a row) is an app that passed a value where a key belongs: never sent. The edge applies the same rule. */
-// Same rule as the edge (apps/edge/src/sdk-events.ts): no overlapping quantifiers around "@", and it only ever sees a string
+// The same rule the events endpoint applies: no overlapping quantifiers around "@", and it only ever sees a string
 // already capped by length (security review 2026-12-05), so a long value cannot make it backtrack.
 export const LOOKS_PERSONAL = /[^\s@]+@[^\s@]+\.[^\s@]+|\d{9,}/;
 /** Longest whole key (namespace + "." + key) the personal-data check reads; a longer one is dropped before the regex runs. */
