@@ -157,7 +157,7 @@
     },
     "packages/lefine": {
       "name": "lefine",
-      "version": "0.11.2",
+      "version": "0.12.0",
       "bin": {
         "lefine": "./dist/cli.js",
       },
@@ -208,7 +208,7 @@
     },
     "packages/lefine-mcp": {
       "name": "@lefine/mcp",
-      "version": "1.0.0-rc.3",
+      "version": "1.0.0-rc.4",
       "bin": {
         "lefine-mcp": "./bin/lefine-mcp.js",
       },
