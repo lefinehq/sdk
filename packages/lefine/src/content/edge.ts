@@ -7,6 +7,7 @@
  *  5. An explicit unpublish clears the copy. Other 404s keep the copy when one exists.
  */
 import type { ManifestPlatform } from "../manifest-request.js";
+import { clientInfoHeaders } from "../client-info.js";
 import { isUnpublished, manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
 import { sha256Hex } from "../strings/sha256.js";
@@ -84,6 +85,7 @@ export function createEdgeReader(options: EdgeReaderOptions): EdgeReader {
         ...(signal ? { signal } : {}),
         headers: {
           Accept: "application/json",
+          ...clientInfoHeaders(),
           ...(init?.headers as Record<string, string> | undefined),
         },
       });
