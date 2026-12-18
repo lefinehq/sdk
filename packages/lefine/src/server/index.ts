@@ -47,7 +47,7 @@ export interface ServerConfig {
    * Anonymous SDK analytics, on by default once `workspaceId` is set: missing keys per language, load time and cache use, and
    * the platform (OS, app version, device class, language) on the manifest request. No device id, no user id, no IP; batched
    * at most once a minute; `false` turns all of it off (the manifest request then carries nothing extra). Per-event switches:
-   * `{ missingKeys, perf }`. What is sent and the rules: https://github.com/lefinehq/lefine docs/sdk-analytics.md
+   * `{ missingKeys, perf }`. What is sent and the rules: the privacy section of this package's README.
    */
   analytics?: AnalyticsConfig | false;
 }
