@@ -5,10 +5,11 @@ import { devOnError } from "../strings/dev.js";
 import type { FormatError, Formats } from "../strings/format.js";
 import type { MessageTree } from "../strings/ir.js";
 import { bindLifecycle, onEdge, resolveAnalytics, type AnalyticsConfig } from "../analytics/core.js";
-import { createStringsLoader, DEFAULT_CDN_URL, type AppStateLike, type StringsStorage, type StringsUpdate } from "../strings/loader.js";
+import { createStringsLoader, DEFAULT_CDN_URL, type AppStateLike, type Manifest, type StringsStorage, type StringsUpdate } from "../strings/loader.js";
+import { cdnLocale } from "../locale.js";
 
 export type { AppStateLike, StringsStorage, StringsUpdate };
-import { createTranslator } from "../strings/translator.js";
+import { createTranslator, type FallbackTrees } from "../strings/translator.js";
 // Types through lefine/strings, so its declaration file is in every app that uses this entry: the app's
 // `declare module "lefine/strings"` (lefine strings types) then applies to getStrings and useStrings too.
 import type { KeyOf, Namespace, Translator } from "../strings/index.js";
@@ -86,6 +87,53 @@ export interface StringsProps {
   live?: { base: string; revision: number };
   /** For the browser's own analytics (plain JSON): the workspace, the app and the switches. Absent when analytics are off. */
   analytics?: ClientAnalytics;
+  /**
+   * The texts `messages` lacks, from the languages it falls back to (`fallbackOrder`), only the missing ones. Absent when
+   * nothing is missing.
+   */
+  fallback?: Array<{ locale: string; messages: MessageTree }>;
+}
+
+/**
+ * Where a text missing in `locale` is read from, in order (written down in the README, "When a text is missing"):
+ *  1. the language `locale` is a regional variant of, when that is published (`de-ch` falls back to `de`);
+ *  2. the app's source language (the manifest's `sourceLanguage`, else the language marked `isSource`), when published.
+ * Never `locale` itself, never a language twice. Not found in any of them: the key, as before. Codes as the CDN spells them.
+ */
+export function fallbackOrder(locale: string, manifest: Pick<Manifest, "sourceLanguage" | "languages">): string[] {
+  const asked = cdnLocale(locale);
+  const published = new Set(manifest.languages.map((l) => cdnLocale(l.code)));
+  const order: string[] = [];
+  const base = asked.split("-")[0]!;
+  if (base !== asked && published.has(base)) order.push(base);
+  const sourceCode = manifest.sourceLanguage ?? manifest.languages.find((l) => l.isSource)?.code;
+  const source = sourceCode ? cdnLocale(sourceCode) : undefined;
+  if (source && source !== asked && !order.includes(source) && published.has(source)) order.push(source);
+  return order;
+}
+
+const isLeaf = (node: unknown): boolean => typeof node === "string" || Array.isArray(node);
+
+/** The leaves of `from` that `have` lacks (and none of `skip` has), as a tree; null when there are none. */
+function missingFrom(from: MessageTree, have: readonly MessageTree[]): MessageTree | null {
+  const out: MessageTree = {};
+  let any = false;
+  for (const [name, node] of Object.entries(from)) {
+    const there = have.map((t) => (t && typeof t === "object" && !Array.isArray(t) ? (t as MessageTree)[name] : undefined));
+    if (isLeaf(node)) {
+      if (there.every((x) => x === undefined || !isLeaf(x))) {
+        out[name] = node!;
+        any = true;
+      }
+      continue;
+    }
+    const sub = missingFrom(node as MessageTree, there.filter((x): x is MessageTree => !!x && typeof x === "object" && !Array.isArray(x)));
+    if (sub) {
+      out[name] = sub;
+      any = true;
+    }
+  }
+  return any ? out : null;
 }
 
 /** What a browser needs to record missing keys for this app. Never a function: it crosses the server/client boundary. */
@@ -131,8 +179,8 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
   }
 
   /** A locale's texts: the edge's compiled file, or compiled here once per published version. */
-  async function messages(locale: string): Promise<MessageTree> {
-    const file = await loader.load(locale);
+  async function messages(locale: string, record = true): Promise<MessageTree> {
+    const file = await loader.load(locale, { record });
     const key = `${file.locale}|${file.stamp}`;
     let tree = compiled.get(key);
     if (!tree) {
@@ -140,6 +188,27 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
       compiled.set(key, tree);
     }
     return tree;
+  }
+
+  /** The trees a missing text is read from, in `fallbackOrder`. A language that cannot be read is skipped, never an error. */
+  async function fallbackTrees(locale: string): Promise<Array<{ locale: string; messages: MessageTree }>> {
+    let order: string[];
+    try {
+      // The manifest the load just used: no second read (in Next, no second cache entry).
+      order = fallbackOrder(locale, loader.held() ?? (await loader.manifest()));
+    } catch {
+      return [];
+    }
+    const out: Array<{ locale: string; messages: MessageTree }> = [];
+    for (const other of order) {
+      try {
+        // Read beside the language asked for: not a load of its own in the analytics.
+        out.push({ locale: other, messages: await messages(other, false) });
+      } catch {
+        // that language is not readable now: the next one, or the key
+      }
+    }
+    return out;
   }
 
   return {
@@ -157,7 +226,8 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
     /** `const t = await strings.getStrings(locale, "home")`; `t("title")`, `t.rich("terms", { a })`. */
     async getStrings<N extends Namespace | undefined = undefined>(locale: string, namespace?: N): Promise<Translator<KeyOf<N>, N>> {
       const tree = await messages(locale);
-      return wrap(createTranslator<N>({ locale, messages: tree, namespace, timeZone, formats: config.formats, onError: config.onError ?? devOnError(locale), onMissing: recorder ? (ns, key) => recorder.missingKey(ns, key, locale) : undefined }));
+      const fallback: FallbackTrees = await fallbackTrees(locale);
+      return wrap(createTranslator<N>({ locale, messages: tree, namespace, fallback, timeZone, formats: config.formats, onError: config.onError ?? devOnError(locale), onMissing: recorder ? (ns, key) => recorder.missingKey(ns, key, locale) : undefined }));
     },
 
     /** For the browser: only these namespaces, as props for `<StringsProvider>` (from a route loader). */
@@ -166,6 +236,19 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
       const picked: MessageTree = {};
       for (const name of namespaces) if (tree[name] !== undefined) picked[name] = tree[name]!;
       const props: StringsProps = { locale, messages: picked, timeZone, ...(config.formats ? { formats: config.formats } : {}) };
+      // Only the texts this language lacks go to the browser, from the first fallback that has them.
+      const fallback: NonNullable<StringsProps["fallback"]> = [];
+      const covered: MessageTree[] = [picked];
+      for (const other of await fallbackTrees(locale)) {
+        const from: MessageTree = {};
+        for (const name of namespaces) if (other.messages[name] !== undefined) from[name] = other.messages[name]!;
+        const missing = missingFrom(from, covered);
+        if (missing) {
+          fallback.push({ locale: other.locale, messages: missing });
+          covered.push(missing);
+        }
+      }
+      if (fallback.length > 0) props.fallback = fallback;
       const browser = clientAnalytics(config);
       if (browser) props.analytics = browser;
       if (process.env.NODE_ENV !== "production") {

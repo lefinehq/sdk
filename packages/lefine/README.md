@@ -63,6 +63,18 @@ error that says so.
 | `lefine/compile` | `compile`, `compileMessages` (server, build) | server |
 | `npx lefine` | `init`, `setup` (add Lefine to Claude Code, Cursor, VS Code, Windsurf, Codex, Gemini CLI, Zed; `--list`, `--remove`, `--doctor`), `login`, `doctor`, `apps`, `strings` (`pull`, `push`, `check`, `unused`, `missing`, `publish`, `status`, `types`, `snapshot`, `keys`, `runs`, `languages`), `import`, `migrate`, `content` (`projects`, `pages`, `page`, `publish`, `push`, `types`), `actions`, `run`, `ci trust`, `mcp`. Start with `npx lefine init` | CLI |
 
+## When a text is missing
+
+A key with no text in the language asked for shows a text from another published language, never the key. The order:
+
+1. the language asked for;
+2. the language it is a regional variant of, when that is published (`de-CH` falls back to `de`);
+3. the app's source language (the manifest's `sourceLanguage`).
+
+The text is formatted in the language it came from (its plural rules). The key shows only when no language has the text.
+The miss still counts: `onError` gets `MISSING_MESSAGE` and the dashboard's missing keys list it for the language asked for.
+The browser gets only the fallback texts its language lacks (`fallback` in the provider's props), not the whole source file.
+
 ## Privacy: anonymous analytics (on, one switch to turn it off)
 
 Strings and Content report, in batches, what the Lefine dashboard shows you: **which keys had no text in which language** (as real
