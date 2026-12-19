@@ -4,7 +4,8 @@ import UIKit
 #endif
 
 // Anonymous SDK analytics for Strings: missing keys per language, load timing and cache use, fallbacks, and the platform
-// on the manifest request. Contract: lefine `docs/sdk-analytics.md` (`POST {cdn}/v1/sdk/events`, text/plain JSON).
+// on the manifest request. Contract: lefine `docs/sdk-analytics.md` (`POST {cdn}/v1/sdk/events`, text/plain JSON), on the
+// app's own `cdn`: a local or staging app never reports to production.
 //
 // What it sends: counts of which keys had no text in which language, how long loads took, and OS / app version / device
 // class / device language. No device id, no user id, no IP; `sb` is a random number 0 to 9999 made up per launch.
@@ -29,14 +30,16 @@ public struct LefineAnalyticsConfig: Sendable {
     public var perf: Bool
     /// The app's version; default `CFBundleShortVersionString`.
     public var appVersion: String?
-    public var endpoint: URL
+    /// Where the events go. Nil (the default): `{cdn}/v1/sdk/events` of the app's own edge, so an app pointed at a local or
+    /// staging `cdn` never reports to production. https://cdn.lefine.ai/v1/sdk/events only when `cdn` is the default.
+    public var endpoint: URL?
     /// The least time between two flushes. Default 60 s; lower only in tests.
     public var flushEvery: TimeInterval
     /// Debug builds record nothing, so your own testing does not count as users. `true` records anyway.
     public var sendInDebugBuilds: Bool
 
     public init(missingKeys: Bool = true, perf: Bool = true, appVersion: String? = nil,
-                endpoint: URL = URL(string: "https://cdn.lefine.ai/v1/sdk/events")!,
+                endpoint: URL? = nil,
                 flushEvery: TimeInterval = 60, sendInDebugBuilds: Bool = false) {
         self.missingKeys = missingKeys
         self.perf = perf
@@ -45,7 +48,18 @@ public struct LefineAnalyticsConfig: Sendable {
         self.flushEvery = flushEvery
         self.sendInDebugBuilds = sendInDebugBuilds
     }
+
+    /// The events URL for an app on `cdn`: the endpoint the app set, else `{cdn}/v1/sdk/events` (trailing slashes not doubled).
+    func eventsURL(on cdn: URL) -> URL {
+        if let endpoint { return endpoint }
+        var base = cdn.absoluteString
+        while base.hasSuffix("/") { base.removeLast() }
+        return URL(string: base + "/v1/sdk/events") ?? defaultEventsURL
+    }
 }
+
+/// Production's events endpoint, for a recorder made without an edge (tests).
+let defaultEventsURL = URL(string: "https://cdn.lefine.ai/v1/sdk/events")!
 
 /// What the manifest's `analytics` field says; absent means all on.
 struct AnalyticsPolicy: Codable, Equatable {
@@ -324,7 +338,7 @@ final class LefineAnalytics: @unchecked Sendable {
             return (data, ids)
         }
         guard let (data, ids) = prepared else { return }
-        var request = URLRequest(url: config.endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        var request = URLRequest(url: config.endpoint ?? defaultEventsURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.httpMethod = "POST"
         request.httpBody = data
         // text/plain keeps the request CORS-simple on the edge; no cookies are sent.

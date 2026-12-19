@@ -52,8 +52,8 @@ Only the manifest carries `sdk`, `env` and `rev`: they are what the edge's reque
 ## Privacy: anonymous analytics
 
 The SDK counts **which keys had no text in which language** (Text shown from the source language or as the raw key), load times, and
-which language was served instead of the one asked for, and sends them in a batch to `https://cdn.lefine.ai/v1/sdk/events`, at most
-once a minute. The manifest request also carries the OS and major version (`ios/18`), the app version, the device class and the device
+which language was served instead of the one asked for, and sends them in a batch to `{cdn}/v1/sdk/events` of the app's own edge
+(`https://cdn.lefine.ai/v1/sdk/events` unless `cdn` is set; `LefineAnalyticsConfig(endpoint:)` overrides it), at most once a minute. The manifest request also carries the OS and major version (`ios/18`), the app version, the device class and the device
 language. **No device id, no user id, no IDFA/IDFV, no IP address stored, no cookies**; a random number 0 to 9999 is made up per launch.
 Client-reported, never proof. The package ships `PrivacyInfo.xcprivacy`: `NSPrivacyTracking` false, no tracking domains, and three
 collected data types, **not linked to the person**, for **App Functionality** and **Analytics**: Performance Data (load times), Other
