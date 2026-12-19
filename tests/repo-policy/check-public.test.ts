@@ -1,8 +1,9 @@
 // scripts/check-public.ts: the gate that keeps private references out of the public SDK repo. The real list of denied
 // names is private (internal/public-deny.txt, or the PUBLIC_CHECK_DENY secret); these tests pass a list of their own.
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
-import { DENIED_HASHES, checkPublic, findPrivateRefs, loadDenyList } from "../../scripts/check-public";
+import { DENIED_HASHES, PUBLIC_PATHS, checkPublic, findPrivateRefs, loadDenyList } from "../../scripts/check-public";
 
 // Samples are built here, so this file does not cite a hash or id itself (the gate reads it too).
 const ID = Array.from({ length: 32 }, (_, i) => (i % 16).toString(16)).join("");
@@ -56,6 +57,14 @@ describe("check:public", () => {
       expect(key).toMatch(/^[0-9a-f]{64}$/);
       expect(rule).toBe("account id");
     }
+  });
+
+  it("keeps the root Package.swift and what it points at: SPM installs the Swift package from the repo root", () => {
+    expect(PUBLIC_PATHS).toContain("Package.swift");
+    const manifest = readFileSync(resolve(__dirname, "../../Package.swift"), "utf8");
+    const paths = [...manifest.matchAll(/path: "([^"]+)"/g)].map((m) => m[1]!);
+    expect(paths.length).toBeGreaterThan(0);
+    for (const p of paths) expect(PUBLIC_PATHS.some((x) => p === x || p.startsWith(`${x}/`)), p).toBe(true);
   });
 
   it("the public paths of this repo hold no private reference", () => {
