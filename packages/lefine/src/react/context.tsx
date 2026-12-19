@@ -18,6 +18,8 @@ export interface LefineContext {
   formats?: Formats;
   /** Development only: where the app's manifest is and the revision rendered, for the "strings updated" toast. */
   live?: LiveStrings;
+  /** From the server: the texts `messages` lacks, from the languages it falls back to, in order (lefine/server `fallbackOrder`). */
+  fallback?: ReadonlyArray<{ locale: string; messages: MessageTree }>;
   /** From the server (plain JSON): the workspace and app this browser reports missing keys for. Absent: analytics are off here. */
   analytics?: { workspaceId: string; app: string; missingKeys?: boolean; endpoint?: string };
 }

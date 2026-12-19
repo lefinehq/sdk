@@ -168,9 +168,12 @@ function reasonOf(err: unknown): string {
 
 export interface StringsLoader {
   manifest(): Promise<Manifest>;
+  /** The manifest the last load used, without asking the edge (null before the first). */
+  held(): Manifest | null;
   /** Locale codes as the CDN spells them (lowercase). */
   locales(): Promise<string[]>;
-  load(locale: string): Promise<LoadedLocale>;
+  /** `record: false`: not counted in the load analytics (a fallback language read beside the one asked for). */
+  load(locale: string, options?: { record?: boolean }): Promise<LoadedLocale>;
   /** Ask the edge now for the manifest and fetch what changed for every language loaded so far. Never throws. */
   revalidate(): Promise<void>;
   /** Stop the foreground listener. The loader keeps working; later calls do nothing. */
@@ -422,11 +425,11 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
   }
 
   /** The public `load`: the same answer as `loadOne`, timed. Recording is a sync write after the answer; it cannot change it. */
-  async function load(requested: string): Promise<LoadedLocale> {
+  async function load(requested: string, options: { record?: boolean } = {}): Promise<LoadedLocale> {
     const started = clock();
     const how: How = { network: false, device: false };
     const out = await loadOne(requested, how);
-    if (rec && out.stamp !== "") {
+    if (rec && options.record !== false && out.stamp !== "") {
       const fresh = how.network && !out.stale;
       rec.load(out.locale, clock() - started, fresh ? "miss" : out.stale ? "stale" : "hit", fresh ? "network" : how.device ? (config.copySource ?? "cache") : "cache");
     }
@@ -543,6 +546,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
       subscription?.remove();
     },
     manifest,
+    held: () => current?.manifest ?? null,
     async locales() {
       return (await manifest()).languages.map((l) => cdnLocale(l.code));
     },

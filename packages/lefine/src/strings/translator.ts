@@ -48,10 +48,18 @@ export interface Translator<K extends string = string, N extends string | undefi
   has(key: K): boolean;
 }
 
+/** Texts to show when `messages` lacks a key, tried in order. lefine/server builds the list (see `fallbackOrder`). */
+export type FallbackTrees = ReadonlyArray<{ locale: string; messages: MessageTree }>;
+
 export interface TranslatorConfig extends FormatOptions {
   locale: string;
   messages: MessageTree;
   namespace?: string;
+  /**
+   * Where a key missing in `messages` is read from, in order: the text is formatted in that language (its plural rules), and
+   * the miss is still reported (`onError`, `onMissing`), since this language still lacks it. Not found anywhere: the key.
+   */
+  fallback?: FallbackTrees;
   /**
    * A key that is not in the messages (analytics). Called after `onError`, synchronously, once per miss; a throw is ignored. It
    * must only record: it must not render, fetch or load anything (the no-loop rule of lefine/analytics).
@@ -69,7 +77,7 @@ function lookup(tree: MessageTree, path: string): Message | undefined {
 }
 
 export function createTranslator<N extends Namespace | undefined = undefined>(config: TranslatorConfig & { namespace?: N }): Translator<KeyOf<N>, N> {
-  const { locale, messages, namespace, onMissing, ...options } = config;
+  const { locale, messages, namespace, onMissing, fallback = [], ...options } = config;
   const full = (key: string) => (namespace ? `${namespace}.${key}` : key);
   const run = (key: string, values?: Values) => {
     const message = lookup(messages, full(key));
@@ -80,6 +88,10 @@ export function createTranslator<N extends Namespace | undefined = undefined>(co
       } catch {
         // analytics never reaches the render
       }
+      for (const other of fallback) {
+        const found = lookup(other.messages, full(key));
+        if (found !== undefined) return format(found, other.locale, values, options);
+      }
       return full(key);
     }
     return format(message, locale, values, options);
@@ -89,6 +101,6 @@ export function createTranslator<N extends Namespace | undefined = undefined>(co
     return typeof out === "string" ? out : (out as unknown[]).filter((x) => typeof x === "string").join("");
   }) as Translator<KeyOf<N>, N>;
   t.rich = run as Translator<KeyOf<N>, N>["rich"];
-  t.has = (key) => lookup(messages, full(key)) !== undefined;
+  t.has = (key) => lookup(messages, full(key)) !== undefined || fallback.some((other) => lookup(other.messages, full(key)) !== undefined);
   return t;
 }

@@ -17,7 +17,7 @@ export { useLefineAnalytics } from "./analytics.js";
 
 /** `t` for one namespace; only the namespaces the provider got are here. */
 export function useStrings<N extends Namespace | undefined = undefined>(namespace?: N): Translator<KeyOf<N>, N> {
-  const { locale, messages, timeZone, formats } = useLefine();
+  const { locale, messages, fallback, timeZone, formats } = useLefine();
   const browser = useBrowserAnalytics();
   return useMemo(() => {
     // A missing key is one synchronous write into the analytics queue (no state, no fetch): it cannot cause another render.
@@ -38,10 +38,10 @@ export function useStrings<N extends Namespace | undefined = undefined>(namespac
         sink.push(e);
         log?.(e);
       };
-      const t = keyed(createTranslator<N>({ locale, messages, namespace, timeZone, formats, onError, onMissing }));
+      const t = keyed(createTranslator<N>({ locale, messages, namespace, fallback, timeZone, formats, onError, onMissing }));
       // React Native has no DOM to draw badges on: there the problems are only logged, and texts stay unmarked.
       return typeof navigator !== "undefined" && navigator.product === "ReactNative" ? t : devMarked(t, sink);
     }
-    return keyed(createTranslator<N>({ locale, messages, namespace, timeZone, formats, onMissing }));
-  }, [locale, messages, namespace, timeZone, formats, browser]);
+    return keyed(createTranslator<N>({ locale, messages, namespace, fallback, timeZone, formats, onMissing }));
+  }, [locale, messages, fallback, namespace, timeZone, formats, browser]);
 }
