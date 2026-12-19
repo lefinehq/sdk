@@ -80,7 +80,7 @@ Downloads the published translations to JSON files. Each file is checked against
 ```sh
 lefine strings push
 ```
-Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace": { "key": "text" } }`), shows what would change, and asks before it applies. The file can also be YAML, XLIFF, Android XML or `.properties` (`--namespace` names it). `--file <path>` and `--locale <code>` pick another file or language. `--all [folder]` pushes every language file, source first. Add `--yes` to apply without asking.
+Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace": { "key": "text" } }`), shows what would change, and asks before it applies. The file can also be YAML, XLIFF, Android XML or `.properties` (`--namespace` names it). `--file <path>` and `--locale <code>` pick another file or language. `--all [folder]` pushes every language file, source first. Add `--yes` to apply without asking. A changed source text can wait for a person's yes in Lefine: the push prints how many and the link, goes on with the other languages and exits 0 (`--json` says `waiting: true` with the same text). A dropped key still exits 1.
 
 ```sh
 lefine strings check
