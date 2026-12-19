@@ -252,8 +252,25 @@ export interface PushResult {
   applied: boolean;
   tally: { created: number; updated: number; skipped: number; dropped: number };
   runs: Run[];
-  /** Runs that did not finish cleanly. */
+  /** Runs that did not finish cleanly. A run whose changed source texts only wait for a person is not one. */
   bad: Run[];
+  /** Changed source texts wait for a person's yes in Lefine (finding 36). */
+  waiting?: true;
+  /** What the waiting step says: how many, the first keys, the link where a person answers. */
+  detail?: string;
+}
+
+/** The step a source push leaves waiting when it would change source texts that need a person's yes. */
+export const WAITING_STEP = "Changed source texts";
+
+/**
+ * A run that only waits for a person: `partial`, nothing dropped, and the step `Changed source texts` waiting. The
+ * push did its part (new texts are in), so it is not a failure. Any other `partial` is. Returns that step's detail.
+ */
+export function waitingDetail(run: Run): string | null {
+  if (run.status !== "partial" || num(run.tally?.dropped) !== 0) return null;
+  const step = run.steps.find((st) => st.name === WAITING_STEP && st.status === "waiting");
+  return step ? step.detail : null;
 }
 
 export async function stringsPushCommand(options: PushOptions, ask: Ask = confirm): Promise<void> {
@@ -264,7 +281,11 @@ export async function stringsPushCommand(options: PushOptions, ask: Ask = confir
     const other = otherFormatInput(target, options, session.appId);
     const source = other ? { locale: other.locale, messages: {} as RemoteTranslations, path: resolve(options.file!) } : readSource(target, options);
     const result = await pushOne(session, source, other, options, ask);
-    out(options.json, { applied: result.applied, tally: result.tally, ...(result.runs.length ? { runs: result.runs } : {}) }, () => {});
+    out(
+      options.json,
+      { applied: result.applied, tally: result.tally, ...(result.waiting ? { waiting: true, detail: result.detail } : {}), ...(result.runs.length ? { runs: result.runs } : {}) },
+      () => {},
+    );
     if (result.bad.length > 0) process.exit(1);
   } catch (err) {
     fail(err, options.json);
@@ -383,13 +404,17 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
     total.dropped += num(preview.tally.dropped);
   }
   const nothing = total.created + total.updated === 0;
-  const result = (applied: boolean, runs: Run[] = []): PushResult => ({
-    locale: source.locale,
-    applied,
-    tally: total,
-    runs,
-    bad: runs.filter((r) => r.status !== "succeeded"),
-  });
+  const result = (applied: boolean, runs: Run[] = []): PushResult => {
+    const waits = runs.map(waitingDetail).filter((d): d is string => d !== null);
+    return {
+      locale: source.locale,
+      applied,
+      tally: total,
+      runs,
+      bad: runs.filter((r) => r.status !== "succeeded" && waitingDetail(r) === null),
+      ...(waits.length ? { waiting: true as const, detail: waits.join("\n") } : {}),
+    };
+  };
 
   if (!options.json) {
     console.log();
@@ -447,8 +472,10 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
   }
   const done = result(true, runs);
   if (!options.json) {
-    if (done.bad.length === 0) console.log(`  ${green("✓")} Pushed ${plural(total.created + total.updated, "text")}${isSource ? "" : ` in ${s(source.locale)}`}.`);
-    else {
+    if (done.bad.length === 0) {
+      console.log(`  ${green("✓")} Pushed ${plural(total.created + total.updated, "text")}${isSource ? "" : ` in ${s(source.locale)}`}.`);
+      if (done.waiting) for (const line of done.detail!.split("\n")) console.log(yellow(`  Waiting for a person: ${s(line)}`));
+    } else {
       console.log(red(`  ${plural(done.bad.length, "namespace")} did not finish cleanly:`));
       for (const r of done.bad) for (const step of r.steps) console.log(`    ${s(step.name)}: ${s(step.status)} ${dim(s(step.detail))}`);
       if (done.bad[0]?.failure) console.log(red(`  ${s(done.bad[0].failure.reason)} ${s(done.bad[0].failure.fixAction)}`));
