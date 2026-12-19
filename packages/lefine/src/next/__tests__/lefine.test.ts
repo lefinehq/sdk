@@ -128,9 +128,10 @@ describe("createLefine", () => {
     expect(manifests[2]?.rev).toBeNull();
   });
 
-  it("uses the edge's compiled file when it has one", async () => {
-    const { lefine } = edge(true);
-    expect((await lefine.getStrings("en", "home"))("title")).toBe("from IR");
+  it("downloads each language once, even when the edge lists a compiled file: the texts are compiled here", async () => {
+    const { lefine, seen } = edge(true);
+    expect((await lefine.getStrings("en", "home"))("title", { name: "Ada" })).toBe("Hello Ada");
+    expect(seen.map((r) => r.path).filter((path) => path.includes("/v/"))).toEqual([`/${seen[0]!.path.split("/")[1]}/v/${V}/en/translations.json`]);
   });
 
   it("an unknown locale is a 404 page", async () => {

@@ -10,9 +10,9 @@
  *    never `{}`. Anything else keeps the last verified copy; with none, it throws.
  *  - The edge being away is not a stack trace: with a copy to use (a snapshot, a device copy, the last one in memory)
  *    the loader logs ONE warning and serves it; with none it throws ONE error that says what to do (EdgeUnreachableError).
- *  - Next to it, `messages.ir.json` (written at publish) is asked for only when the manifest entry says `ir: true`,
- *    and used when its `format` is known and its `sha256` is the manifest's. Otherwise `ir` is null and the caller
- *    compiles. A listed file that cannot be used is not asked for again.
+ *  - Each language is ONE download: translations.json. The `messages.ir.json` a publish may write next to it holds the
+ *    same texts compiled, and is not asked for (it doubled the bytes per language): the verified texts are compiled
+ *    here, once per version. `ir` is null from the edge; a device copy or snapshot that saved one may still carry it.
  *
  * `project` is the app's id (`app_...`): the edge serves `/{appId}/...` and an id survives renames and moves.
  * One loader per app; keep it at module scope on a server.
@@ -21,7 +21,7 @@
 import type { Analytics } from "../analytics/core.js";
 import { isUnpublished, manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
-import { IR_FORMAT, type IrFile, type MessageTree } from "./ir.js";
+import type { MessageTree } from "./ir.js";
 import { sha256Hex } from "./sha256.js";
 
 /**
@@ -40,7 +40,7 @@ export interface ManifestFile {
   version?: string;
   sha256?: string;
   keyCount?: number;
-  /** The publish wrote `messages.ir.json` next to the file. Only then is it asked for (no 404 per locale). */
+  /** The publish wrote `messages.ir.json` next to the file. Not asked for: each language is one download (see top). */
   ir?: boolean;
 }
 
@@ -63,7 +63,7 @@ export interface LoadedLocale {
   locale: string;
   /** The file as served: `{ namespace: { key: text } }`. */
   texts: Record<string, unknown>;
-  /** The compiled form from the edge, or null (compile `texts`). */
+  /** A compiled form saved with a device copy or snapshot, or null (compile `texts`). */
   ir: MessageTree | null;
   /** `version:sha256` of the file: changes only when its bytes change. */
   stamp: string;
@@ -228,8 +228,6 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
   const inFlight = new Map<string, Promise<LoadedLocale>>();
   // A version that failed to download is not asked for again on every render: once per RETRY_MS.
   const failedAt = new Map<string, number>();
-  /** Versions whose compiled file was listed but could not be used: not asked for again. */
-  const irMissing = new Set<string>();
 
   const get = (url: string, headers: Record<string, string> = {}) =>
     doFetch(url, { headers: { Accept: "application/json", ...headers }, cache: "no-store", signal: AbortSignal.timeout(timeout) });
@@ -294,7 +292,6 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
         verified.clear();
         failedAt.clear();
         inFlight.clear();
-        irMissing.clear();
         failedManifest = false;
         manifestFailedAt = -Infinity;
         const persisted = save("manifest", { unpublished: true });
@@ -356,30 +353,9 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
     return pending;
   }
 
-  async function readIr(url: string, sha256: string): Promise<MessageTree | null> {
-    try {
-      const res = await get(url);
-      if (!res.ok) return null;
-      const file = (await res.json()) as Partial<IrFile>;
-      return file?.format === IR_FORMAT && file.sha256 === sha256 && isTree(file.messages) ? file.messages : null;
-    } catch {
-      return null;
-    }
-  }
-
   async function fetchLocale(locale: string, entry: Required<ManifestFile>): Promise<LoadedLocale> {
     const url = `${base}/v/${entry.version}/${locale}/translations.json`;
-    // The compiled file is asked for at the same time: a cold start waits one round trip for both, not two
-    // (bench/: 3 sequential requests became 2). Its result counts only if the texts verify.
     const stamp = `${entry.version}:${entry.sha256}`;
-    const ir =
-      entry.ir === true && !irMissing.has(stamp)
-        ? readIr(url.replace(/translations\.json$/, "messages.ir.json"), entry.sha256).then((tree) => {
-            // A miss is kept: this version's compiled file is not asked for again (the texts are compiled here).
-            if (tree === null) irMissing.add(stamp);
-            return tree;
-          })
-        : Promise.resolve(null);
     const res = await get(url);
     if (!res.ok) throw new Error(`lefine: ${locale} answered ${res.status}`);
     const bytes = await res.arrayBuffer();
@@ -393,7 +369,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
     if (countKeys(texts) !== entry.keyCount) throw new IntegrityError(`${locale} has ${countKeys(texts)} texts, the manifest says ${entry.keyCount}`);
     // Synchronous on purpose (sha256.ts): with Cache Components an await on crypto.subtle stops `next build`.
     if (sha256Hex(new Uint8Array(bytes)) !== entry.sha256) throw new IntegrityError(`${locale} does not match the manifest's sha256`);
-    return { locale, texts, ir: await ir, stamp, stale: false };
+    return { locale, texts, ir: null, stamp, stale: false };
   }
 
   /**

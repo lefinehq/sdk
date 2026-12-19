@@ -173,41 +173,17 @@ describe("createStringsLoader", () => {
     await expect(loader.load("de")).rejects.toThrow("has 2 texts, the manifest says 3");
   });
 
-  it("uses the edge's compiled file only when its sha256 is the manifest's", async () => {
+  it("downloads each language once: translations.json only, even when the manifest lists a compiled file", async () => {
     const { e, loader } = setup();
     e.setManifest(manifestOf(1, { en: { version: V1, body: EN, ir: true }, de: { version: V1, body: DE, ir: true } }));
-    const ir = compileMessages(JSON.parse(EN));
-    e.file(`/app_web1/v/${V1}/en/messages.ir.json`, JSON.stringify({ format: 1, sha256: sha(EN), messages: ir }));
-    e.file(`/app_web1/v/${V1}/de/messages.ir.json`, JSON.stringify({ format: 1, sha256: "0".repeat(64), messages: {} }));
-    expect((await loader.load("en")).ir).toEqual(JSON.parse(JSON.stringify(ir)));
-    expect((await loader.load("de")).ir).toBeNull();
-  });
-
-  it("asks for the compiled file only when the manifest lists it, and a listed one that fails is not asked for again", async () => {
-    const { e, loader } = setup();
-    const irRequests = () => e.requests.filter((r) => r.url.split("?")[0]!.endsWith("/messages.ir.json")).length;
-    // An app that never published IR (the Landing app, 2026-10-27: every request was a 404): no request at all.
-    await loader.load("en");
-    await loader.load("de");
-    expect(irRequests()).toBe(0);
-    // Listed but missing (404): asked once for this version, then not again when the file is fetched again.
-    const listed = createStringsLoader({ project: "app_web1", cdnBaseUrl: "https://cdn.test", fetch: e.fetch, manifestTtlMs: 0 });
-    e.setManifest(manifestOf(1, { en: { version: V1, body: EN, ir: true }, de: { version: V1, body: DE } }));
-    e.file(`/app_web1/v/${V1}/en/translations.json`, EN, 500);
-    await expect(listed.load("en")).rejects.toThrow();
-    expect(irRequests()).toBe(1);
-    e.file(`/app_web1/v/${V1}/en/translations.json`, EN);
-    expect((await listed.load("en")).ir).toBeNull();
-    expect(irRequests()).toBe(1);
-  });
-
-  it("an unknown IR format or a broken IR file is ignored, not an error", async () => {
-    const { e, loader } = setup();
-    e.setManifest(manifestOf(1, { en: { version: V1, body: EN, ir: true }, de: { version: V1, body: DE, ir: true } }));
-    e.file(`/app_web1/v/${V1}/en/messages.ir.json`, JSON.stringify({ format: 2, sha256: sha(EN), messages: {} }));
-    e.file(`/app_web1/v/${V1}/de/messages.ir.json`, "not json");
+    e.file(`/app_web1/v/${V1}/en/messages.ir.json`, JSON.stringify({ format: 1, sha256: sha(EN), messages: compileMessages(JSON.parse(EN)) }));
+    e.file(`/app_web1/v/${V1}/de/messages.ir.json`, JSON.stringify({ format: 1, sha256: sha(DE), messages: compileMessages(JSON.parse(DE)) }));
+    // The texts are checked against the manifest's sha256 and compiled here; a second file per language is a second
+    // download of the same texts.
     expect((await loader.load("en")).ir).toBeNull();
     expect((await loader.load("de")).ir).toBeNull();
+    const files = e.requests.map((r) => new URL(r.url).pathname).filter((path) => path.includes("/v/"));
+    expect(files).toEqual([`/app_web1/v/${V1}/en/translations.json`, `/app_web1/v/${V1}/de/translations.json`]);
   });
 
   it("never reads the wall clock: Next 16 with cacheComponents (create-next-app's default) refuses Date.now() while prerendering", async () => {
