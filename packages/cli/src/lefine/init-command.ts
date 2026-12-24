@@ -40,11 +40,11 @@ export interface InitOptions extends GlobalOptions {
 export const renderLefineFile = (app: Pick<AppSummary, "id" | "name" | "sourceLocale" | "targetLocales">): string => renderNextLefine(app);
 
 export type PickApp = (apps: AppSummary[]) => Promise<AppSummary>;
-/** Runs the install; returns whether it worked. Injected in tests. */
-export type RunInstall = (cmd: [string, ...string[]], cwd: string) => boolean;
+/** Runs the install; returns whether it worked. `json`: its own output goes to stderr. Injected in tests. */
+export type RunInstall = (cmd: [string, ...string[]], cwd: string, json?: boolean) => boolean;
 
 const ask: PickApp = (apps) => select({ message: "Which app?", choices: apps.map((a) => ({ name: `${a.name} (${a.slug})`, value: a })) });
-const runInstall: RunInstall = ([bin, ...args], cwd) => spawnSync(bin, args, { cwd, stdio: "inherit", shell: process.platform === "win32" }).status === 0;
+const runInstall: RunInstall = ([bin, ...args], cwd, json) => spawnSync(bin, args, { cwd, stdio: ["inherit", json ? 2 : "inherit", "inherit"], shell: process.platform === "win32" }).status === 0;
 
 /** The first plain text of the app's live source locale, for the starter page; null when nothing is live yet. */
 async function liveSample(cdn: string, app: AppSummary): Promise<SampleText | null> {
@@ -87,7 +87,7 @@ export async function initCommand(options: InitOptions, pick: PickApp = ask, ins
 
     let auth = resolveLefineAuth(options);
     if (!auth) {
-      await loginCommand({ apiUrl: options.apiUrl, json: options.json });
+      await loginCommand({ apiUrl: options.apiUrl, json: options.json, nested: true }, { sleep: deps.sleep, openBrowser: deps.openBrowser, now: deps.now });
       auth = resolveLefineAuth(options);
       if (!auth) throw new Error("Not signed in. Run `lefine login`, then `lefine init` again.");
     }
@@ -146,7 +146,7 @@ export async function initCommand(options: InitOptions, pick: PickApp = ask, ins
     if (options.install !== false && !packageDeps(dir).lefine && existsSync(resolve(dir, "package.json"))) {
       const cmd = installCommand(dir);
       if (!options.json) console.log(dim(`  ${cmd.join(" ")}`));
-      installed = install(cmd, dir);
+      installed = install(cmd, dir, options.json);
     }
 
     const { label, next } = describeApp(framework, dir);

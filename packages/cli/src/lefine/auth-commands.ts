@@ -97,6 +97,8 @@ export function openInBrowser(url: string): void {
 export interface LoginOptions extends GlobalOptions {
   /** Commander sets this to false for `--no-browser`. */
   browser?: boolean;
+  /** Another command signs in on its way (`lefine init`): with --json, that command prints the one JSON object. */
+  nested?: boolean;
 }
 
 export async function loginCommand(options: LoginOptions, deps: LoginDeps = {}): Promise<void> {
@@ -122,15 +124,15 @@ export async function loginCommand(options: LoginOptions, deps: LoginDeps = {}):
     }
 
     const code = await requestDeviceCode(apiUrl, "lefine-cli");
-    if (!options.json) {
-      console.log();
-      console.log(`  Open ${cyan(safeText(code.verification_uri))} and enter the code:`);
-      console.log();
-      console.log(`    ${bold(safeText(code.user_code))}`);
-      console.log();
-      console.log(dim(`  Or open ${safeText(code.verification_uri_complete)}`));
-      console.log(dim("  Waiting for approval..."));
-    }
+    // Said in every mode: without the code nobody can approve. With --json on stderr, so stdout stays one JSON object.
+    const say = (line = "") => (options.json ? console.error(line) : console.log(line));
+    say();
+    say(`  Open ${cyan(safeText(code.verification_uri))} and enter the code:`);
+    say();
+    say(`    ${bold(safeText(code.user_code))}`);
+    say();
+    say(dim(`  Or open ${safeText(code.verification_uri_complete)}`));
+    say(dim("  Waiting for approval..."));
     if (options.browser !== false) (deps.openBrowser ?? openInBrowser)(code.verification_uri_complete);
 
     let interval = Math.max(1, code.interval) * 1000;
@@ -166,6 +168,7 @@ export async function loginCommand(options: LoginOptions, deps: LoginDeps = {}):
       scopes: granted.scopes,
       savedAt: new Date().toISOString(),
     }, options.profile);
+    if (options.nested && options.json) return;
     out(options.json, { workspace: granted.workspace, scopes: granted.scopes }, () => {
       console.log();
       console.log(`  ${green("✓")} Signed in to ${bold(safeText(granted!.workspace.name))} (${safeText(granted!.workspace.slug)}).`);

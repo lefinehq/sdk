@@ -436,6 +436,31 @@ describe("lefine init --create (gap rank 5a: strings.apps.create)", () => {
     expect(logs.join("\n")).toContain("approves it in Lefine");
   });
 
+  it("--json without a key: the code is on stderr, stdout is one JSON object, and the install writes nothing to stdout", async () => {
+    delete process.env.LEFINE_TOKEN;
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ dependencies: { next: "16.4.3" } }));
+    const ops = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/v1/device/code")) {
+        return Response.json({ device_code: "dev123", user_code: "ABCD-EFGH", verification_uri: "https://dash.example/device", verification_uri_complete: "https://dash.example/device?code=ABCD-EFGH", expires_in: 600, interval: 5 });
+      }
+      if (url.endsWith("/v1/device/token")) return Response.json({ access_token: "lfn_from_device", token_type: "bearer", workspace: { id: "ws_1", slug: "acme", name: "Acme" }, scopes: ["strings:write"] });
+      return ops(input, init);
+    }) as typeof fetch;
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    console.log = (...a: unknown[]) => void stdout.push(a.join(" "));
+    console.error = (...a: unknown[]) => void stderr.push(a.join(" "));
+    const quiet: Array<boolean | undefined> = [];
+    await initCommand({ dir, create: "Acme web", json: true }, undefined, (_cmd, _cwd, json) => (quiet.push(json), true), fast);
+    expect(stderr.join("\n")).toContain("ABCD-EFGH");
+    expect(stdout).toHaveLength(1);
+    expect(JSON.parse(stdout[0]!)).toMatchObject({ ok: true, app: NEW.id, installed: true });
+    expect([...stdout, ...stderr].join("\n")).not.toContain("lfn_from_device");
+    expect(quiet).toEqual([true]);
+  });
+
   it("declined: no file is written; --app together with --create is refused before any call", async () => {
     approvalAnswers = ["declined"];
     await expect(initCommand({ dir, install: false, create: "Acme web" }, undefined, undefined, fast)).rejects.toThrow("exit:1");
