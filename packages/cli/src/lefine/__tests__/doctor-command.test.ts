@@ -95,6 +95,11 @@ describe("lefine doctor: translations", () => {
     preview = { ...PREVIEW, incomplete: [] };
     await lefineDoctorCommand({ project: APP.id, dir });
     expect(row("Coverage")).toContain("clean");
+    expect(row("Coverage")).not.toContain("not checked");
+    const json = await report({ threshold: "100" }); // no exit: 100 passes 100
+    expect(json.score).toMatchObject({ total: 100, passed: true });
+    expect(json.score.categories.Coverage).toBe(100);
+    expect(json).toMatchObject({ translationsChecked: true, diagnostics: [] });
   });
 
   it("a preview that fails does not fail the doctor", async () => {

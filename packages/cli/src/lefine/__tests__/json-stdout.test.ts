@@ -9,6 +9,8 @@ const APP = { id: "app_0123456789abcdef0123456789abcdef", slug: "web", name: "We
 let root: string;
 let server: ReturnType<typeof Bun.serve>;
 const calls: string[] = [];
+/** What the server says about missing translations; undefined: an older server, which says nothing. */
+let incomplete: object[] | undefined = [];
 
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "lefine-json-"));
@@ -24,7 +26,7 @@ beforeAll(() => {
         "strings.apps.list": { items: [APP] },
         "strings.check": { keys: 2, checked: 2, problems: [], nextCursor: null },
         "strings.keys.usage": { keys: 2, used: 2, unusedTotal: 0, unused: [], missingTotal: 0, missing: [] },
-        "strings.releases.preview": { appId: APP.id, cdnEnabled: true, liveVersion: "v1", locales: [], keysAdded: 0, keysChanged: 0, keysRemoved: 0, blocker: null, incomplete: [] },
+        "strings.releases.preview": { appId: APP.id, cdnEnabled: true, liveVersion: "v1", locales: [], keysAdded: 0, keysChanged: 0, keysRemoved: 0, blocker: null, ...(incomplete ? { incomplete } : {}) },
       }[name];
       return data ? Response.json({ ok: true, data }) : Response.json({ ok: false, error: { code: "NOT_FOUND", message: name } }, { status: 404 });
     },
@@ -56,6 +58,33 @@ it("doctor --json --verbose: the analyzer's log is not on stdout", async () => {
   expect(json.app).toBe(APP.id);
   expect(json.diagnostics.length).toBeGreaterThan(0);
   expect(r.code).toBe(0);
+});
+
+describe("doctor --threshold: the exit code of the real process", () => {
+  const TR = { locale: "tr", missing: 1, of: 47, keys: ["cart.giftWrap"] };
+  const doctor = async (gaps: object[] | undefined, ...args: string[]) => {
+    incomplete = gaps;
+    mkdirSync(join(root, "app", "clean"), { recursive: true });
+    const r = await cli("doctor", "--project", APP.id, "--dir", "clean", "--json", ...args);
+    incomplete = [];
+    return { code: r.code, total: JSON.parse(r.out).score.total };
+  };
+
+  it("100 fails when a translation is missing, and passes when none is or the server does not say", async () => {
+    expect(await doctor([TR], "--threshold", "100")).toEqual({ code: 1, total: 99 });
+    expect(await doctor([], "--threshold", "100")).toEqual({ code: 0, total: 100 });
+    expect(await doctor(undefined, "--threshold", "100")).toEqual({ code: 0, total: 100 });
+  });
+
+  it("99 and the default pass with one missing translation", async () => {
+    expect(await doctor([TR], "--threshold", "99")).toEqual({ code: 0, total: 99 });
+    expect(await doctor([TR])).toEqual({ code: 0, total: 99 });
+  });
+
+  it("the help says so", async () => {
+    const help = (await cli("doctor", "--help")).out.replace(/\s+/g, " ");
+    expect(help).toContain("With 100, a missing translation fails it");
+  });
 });
 
 describe("a wrong command line", () => {

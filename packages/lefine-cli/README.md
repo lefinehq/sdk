@@ -61,7 +61,7 @@ Without `-p`, the app comes from `lefine.ts` in the current folder, then from `i
 ```sh
 lefine doctor
 ```
-One report and a score from 0 to 100: hard-coded text in your code, texts that break, missing keys, unused keys and languages that miss texts. "Look at these too" lists texts that are only likely ones (in a condition, page metadata, a form error); they take no points off. `--threshold <score>` fails under that score (default 70). `--verbose` shows every finding.
+One report and a score from 0 to 100: hard-coded text in your code, texts that break, missing keys, unused keys and languages that miss texts. "Look at these too" lists texts that are only likely ones (in a condition, page metadata, a form error); they take no points off. `--threshold <score>` fails under that score (default 70). With `--threshold 100` a missing translation fails it. `--verbose` shows every finding.
 
 ## Strings
 

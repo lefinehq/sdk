@@ -112,7 +112,7 @@ const projectOptions = (cmd: ReturnType<typeof program.command>) =>
     .option("--json", "Machine-readable output");
 
 projectOptions(program.command("doctor").description("One report and a 0-100 score: hard-coded text in the code, texts that break, missing and unused keys"))
-  .option("--threshold <score>", "Fail under this score (default 70)")
+  .option("--threshold <score>", "Fail under this score (default 70). With 100, a missing translation fails it")
   .option("--verbose", "Show every finding")
   .action((options) => lefineDoctorCommand(options));
 
