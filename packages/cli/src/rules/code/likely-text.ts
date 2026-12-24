@@ -19,7 +19,7 @@ import { checkTernaryLocale } from "./ternary-locale.js";
 
 const SETTER = /^set[A-Z]/;
 /** Setters of values nobody reads. */
-const TECHNICAL_SETTER = /(Class|ClassName|Styles?|Url|Href|Src|Path|Route|Id|Key|Type|Color|Icon|Theme|Locale|Timeout|Interval)$/;
+const TECHNICAL_SETTER = /(Headers?|Cookies?|Attributes?|Item|Storage|Params?|Query|Property|Token|Class|ClassName|Styles?|Url|Href|Src|Path|Route|Id|Key|Type|Color|Icon|Theme|Locale|Timeout|Interval)$/;
 const ERROR_SETTER = /^set\w*?(Errors?|Messages?)$/;
 const ERRORS_NAME = /^(errors|errorMessages)$|Errors$/;
 
@@ -147,7 +147,8 @@ function isShown(node: TextNode, top: ts.Node, chosen: boolean, errorObjects: Re
   }
   if (ts.isCallExpression(parent)) {
     const name = calledName(parent);
-    return parent.arguments[0] === top && SETTER.test(name) && !TECHNICAL_SETTER.test(name);
+    // A state setter takes one value. With two, the first is a name: setHeader("Content-Type", type).
+    return parent.arguments.length === 1 && parent.arguments[0] === top && SETTER.test(name) && !TECHNICAL_SETTER.test(name);
   }
   if (ts.isPropertyAssignment(parent)) return parent.initializer === top && isKnownProperty(parent, errorObjects);
   if (ts.isBinaryExpression(parent)) return parent.operatorToken.kind === ts.SyntaxKind.EqualsToken && parent.right === top && isErrorTarget(parent.left, errorObjects);

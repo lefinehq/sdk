@@ -89,6 +89,15 @@ describe("likely-text rule — non-detection", () => {
     expect(found(`setClassName("btn btn-active"); setLocale("en"); setUser({ name: "Jane Doe" }); user.name = "Jane Doe"; const metadata = { title: "Not exported" };`)).toEqual([]);
   });
 
+  it("headers, cookies, attributes, storage items and params", () => {
+    // Two arguments: a name and a value, neither is a text of a state setter.
+    expect(found(`setHeader("Content-Type", "text/html; charset=utf-8"); setCookie("session id", "Some value here"); setAttribute("Aria label", "x"); setItem("Last visit", "x"); setParam("Sort order", "x"); setError("Email address", { type: "x" });`)).toEqual([]);
+    // One argument: the name says it.
+    expect(found(`setHeader("Content-Type"); setHeaders("Cache-Control: no-store"); setCookie("Session id; Path=/"); setCookies("Session id"); setAttribute("Aria label"); setDataAttributes("Aria label"); setItem("Last visit"); setStorageItem("Last visit"); setLocalStorage("Last visit"); setSearchParams("Sort order"); setQueryParam("Sort order"); setProperty("Font size"); setToken("Some token here");`)).toEqual([]);
+    // The state setters next to them are still found.
+    expect(found(`setHeader("Content-Type", "x"); setStatus("Saved your changes"); setTitle("Your cart is empty");`)).toEqual(["Saved your changes", "Your cart is empty"]);
+  });
+
   it("a locale condition is the ternary-locale rule's, once", () => {
     const issues = all(jsx(`{locale === "en" ? "Hello there" : "Hallo zusammen"}`));
     expect(issues.map((i) => i.type)).toEqual(["ternary-locale"]);
