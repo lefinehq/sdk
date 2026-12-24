@@ -607,6 +607,27 @@ describe("lefine strings publish", () => {
     expect(ops(calls)).toEqual(["strings.releases.preview", "strings.releases.preview"]);
   });
 
+  it("publishes a release that changes no file: the server has no blocker and a list to say yes to", async () => {
+    // A translation that is the same word as the source text that stood in for it, or a live file to put back.
+    const same = { ...preview, locales: preview.locales.map((l) => ({ ...l, added: 0, edited: 0 })), blocker: null };
+    opsServer({
+      "strings.releases.preview": () => ({ ...same, digest: "d".repeat(64) }),
+      "strings.releases.publish": () => RUN("succeeded"),
+    });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    // The stand-in asks first: the second publish is the same call with the person's yes.
+    expect(ops(calls)).toEqual(["strings.releases.preview", "strings.releases.publish", "approval:apr_1", "strings.releases.publish"]);
+    expect(logs.join("\n")).toContain("No file changes");
+    expect(logs.join("\n")).toContain("Published.");
+  });
+
+  it("no blocker, no changed file and nothing to say yes to: nothing is sent (exit 0)", async () => {
+    // The server leaves the digest out when a publish would change nothing; an older server never sends one.
+    opsServer({ "strings.releases.preview": () => ({ ...preview, locales: preview.locales.map((l) => ({ ...l, added: 0, edited: 0 })), blocker: null }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(ops(calls)).toEqual(["strings.releases.preview"]);
+  });
+
   it("stops with the reason when publishing is blocked", async () => {
     opsServer({ "strings.releases.preview": () => ({ ...preview, blocker: "CDN is off for this app" }) });
     await expect(stringsPublishCommand({ ...target(), yes: true }, quick)).rejects.toThrow("exit:1");

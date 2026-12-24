@@ -110,6 +110,8 @@ export interface ReleasePreview {
   keysChanged: number;
   keysRemoved: number;
   blocker: string | null;
+  /** The list a yes to this preview covers. Absent when a publish would change nothing, and from an older server. */
+  digest?: string;
   /** The languages that miss texts once this release is out. Absent when there are none, and from an older server. */
   incomplete?: IncompleteLanguage[];
 }
@@ -120,6 +122,10 @@ export interface ReleasePreview {
  * translation is reviewed or approved yet." is an error: something is waiting for a person.
  */
 export const NOTHING_TO_PUBLISH = "Nothing to publish: every";
+
+/** The preview has a release for which no file changes: a translation that is the same word as the source, or a live file to put back. */
+export const releasesWithoutChanges = (p: ReleasePreview): boolean =>
+  !p.blocker && Boolean(p.digest) && p.locales.every((l) => !(Number(l.added) + Number(l.edited) + Number(l.removed)));
 
 export interface DeliveryCheck {
   locale: string;

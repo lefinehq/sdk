@@ -25,6 +25,7 @@ import { safeText } from "./safe-text.js";
 import { detectBinding, fetchSourceKeys, renderStringsTypes, type TypesBinding } from "./strings-types.js";
 import {
   NOTHING_TO_PUBLISH,
+  releasesWithoutChanges,
   itemsOf,
   type AppSummary,
   type ChangeItem,
@@ -602,7 +603,9 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
       }
       console.log();
     }
-    if (preview.blocker?.startsWith(NOTHING_TO_PUBLISH) || (!preview.blocker && changed === 0)) {
+    // The server decides if there is something to release: one can be real and change no file. Without a blocker, a
+    // change or a digest, there is nothing to say yes to.
+    if (preview.blocker?.startsWith(NOTHING_TO_PUBLISH) || (!preview.blocker && changed === 0 && !preview.digest)) {
       // The moment a person thinks the app is finished: say what still misses.
       const gaps = notLiveLines(preview);
       out(options.json, { published: false, reason: "nothing to publish", ...notLiveJson(preview) }, () => {
@@ -613,6 +616,8 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
       return;
     }
     if (preview.blocker) throw new Error(`Publishing is blocked: ${s(preview.blocker)}`);
+
+    if (!options.json && releasesWithoutChanges(preview)) console.log("  No file changes, and there is still a release to make: a translation that is the same as its source text, or a live file to put back.\n");
 
     if (!(await confirmOrExplain("Publish these changes to the CDN?", options, deps.ask))) {
       out(options.json, { published: false }, () => console.log("  Cancelled. Nothing was published."));
@@ -692,7 +697,7 @@ export async function stringsStatusCommand(options: StringsOptions): Promise<voi
       console.log();
       console.log(`  ${bold(s(`${session.app.name} (${appId})`))}`);
       console.log(`  Live: ${preview.liveVersion ? s(preview.liveVersion) : "nothing published yet"}`);
-      console.log(`  Pending: ${pending === 0 ? "no changes" : plural(pending, "change")}`);
+      console.log(`  Pending: ${releasesWithoutChanges(preview) ? "a release that changes no file" : pending === 0 ? "no changes" : plural(pending, "change")}`);
       const bad = checks.filter((c) => c.status !== "ok");
       console.log(
         `  CDN: ${checks.length === 0 ? "no check yet" : bad.length === 0 ? green("all locales verified") : red(`${bad.map((c) => s(c.locale)).join(", ")} not verified`)}`,
