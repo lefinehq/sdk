@@ -32,6 +32,7 @@ export const RULE_CATEGORY_MAP: Record<string, I18nDiagnostic["category"]> = {
   // ── Sync Rules (remote CDN comparison) ───────────────────────────
   "missing-in-remote": "Coverage",
   "unused-remote-key": "Performance",
+  "incomplete-language": "Coverage",
 
   // ── Code Rules (AST analysis, from existing analyzer) ─────────────
   "jsx-text": "Code",
@@ -39,6 +40,7 @@ export const RULE_CATEGORY_MAP: Record<string, I18nDiagnostic["category"]> = {
   "ternary-locale": "Code",
   "toast-message": "Code",
   "string-variable": "Code",
+  "likely-text": "Code",
 };
 
 /**
@@ -69,6 +71,8 @@ export const RULE_HELP_MAP: Record<string, string> = {
     "Key found in code but not in remote translations. Run sync or add the key in the editor",
   "unused-remote-key":
     "Key exists in remote but not used in code. Consider removing it to reduce bundle size",
+  "incomplete-language":
+    "Translate the missing texts in Lefine, then publish. Until then people see the source text or the key's name",
 
   // ── Code Rules ────────────────────────────────────────────────────
   "jsx-text":
@@ -81,6 +85,8 @@ export const RULE_HELP_MAP: Record<string, string> = {
     "Wrap toast notification messages with t() for translation support",
   "string-variable":
     "Extract user-facing strings into translation keys, or add to lint.ignoreStrings if not translatable",
+  "likely-text":
+    "Probably text people read. Move it to a key if it is, or add it to lint.ignoreStrings",
 };
 
 /**
@@ -103,6 +109,7 @@ export const RULE_DEFAULT_SEVERITY: Record<string, I18nDiagnostic["severity"]> =
   // Sync rules
   "missing-in-remote": "warning",
   "unused-remote-key": "info",
+  "incomplete-language": "warning",
 
   // Code rules
   "jsx-text": "warning",
@@ -110,4 +117,5 @@ export const RULE_DEFAULT_SEVERITY: Record<string, I18nDiagnostic["severity"]> =
   "ternary-locale": "error",
   "toast-message": "warning",
   "string-variable": "warning",
+  "likely-text": "info",
 };

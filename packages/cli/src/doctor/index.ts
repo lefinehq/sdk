@@ -51,6 +51,8 @@ export interface DoctorOptions {
   passThreshold?: number;
   /** Read only local locale files, never a CDN (the lefine CLI: its server compares instead). */
   skipRemote?: boolean;
+  /** Also report likely texts as "info" (rules/code/likely-text.ts). They never lower the score. */
+  likelyText?: boolean;
   /** Gets every issue the code analysis found (the lefine CLI sends the keys to its server). Not in the report. */
   onIssues?: (issues: Issue[]) => void;
 }
@@ -114,6 +116,7 @@ export async function diagnose(
       directory,
       lintConfig,
       options.verbose,
+      options.likelyText,
     );
     diagnostics.push(...result.codeDiagnostics);
     for (const key of result.keys) codeKeys.add(key);
@@ -206,6 +209,7 @@ async function runCodeAnalysis(
   directory: string,
   lintConfig?: LintConfig,
   verbose?: boolean,
+  likelyText?: boolean,
 ): Promise<{
   codeDiagnostics: I18nDiagnostic[];
   keys: string[];
@@ -223,7 +227,7 @@ async function runCodeAnalysis(
 
   for (const file of files) {
     try {
-      const { issues } = await analyzeFile(file, lintConfig, verbose);
+      const { issues } = await analyzeFile(file, lintConfig, verbose, { likelyText });
 
       for (const issue of issues) {
         allIssues.push(issue);
@@ -233,8 +237,8 @@ async function runCodeAnalysis(
           keys.push(issue.key);
         }
 
-        // Convert hardcoded string warnings to diagnostics
-        if (issue.severity === "warning") {
+        // Convert hardcoded string warnings (and likely texts) to diagnostics
+        if (issue.severity === "warning" || issue.type === "likely-text") {
           codeDiagnostics.push(adaptIssueToDiagnostic(issue, directory));
         }
       }
@@ -529,6 +533,8 @@ function adaptIssueToDiagnostic(issue: Issue, rootDir: string): I18nDiagnostic {
 }
 
 function mapIssueTypeToRuleId(issue: Issue): string {
+  // First: the message holds the found text, which may say "toast".
+  if (issue.type === "likely-text") return "likely-text";
   const msg = issue.message.toLowerCase();
   if (msg.includes("jsx text") || issue.type === "jsx-text") return "jsx-text";
   if (msg.includes("jsx attribute") || issue.type === "jsx-attribute")

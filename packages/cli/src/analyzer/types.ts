@@ -12,7 +12,8 @@ export interface Issue {
     | "jsx-attribute"
     | "ternary-locale"
     | "string-variable"
-    | "toast-message";
+    | "toast-message"
+    | "likely-text";
   severity: "error" | "warning" | "info";
   message: string;
   suggestedKey?: string;
