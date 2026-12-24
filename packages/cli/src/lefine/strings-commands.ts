@@ -20,6 +20,7 @@ import { fail, openInBrowser, out, type GlobalOptions } from "./auth-commands.js
 import { callWithApproval, LefineError, createOpClient, getMe, type OpClient } from "./client.js";
 import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { githubActionsAuth } from "./github-oidc.js";
+import { notLiveJson, notLiveLines } from "./not-live.js";
 import { safeText } from "./safe-text.js";
 import { detectBinding, fetchSourceKeys, renderStringsTypes, type TypesBinding } from "./strings-types.js";
 import {
@@ -602,7 +603,13 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
       console.log();
     }
     if (preview.blocker === NOTHING_TO_PUBLISH || (!preview.blocker && changed === 0)) {
-      out(options.json, { published: false, reason: "nothing to publish" }, () => console.log("  Nothing to publish: every language is already live.\n"));
+      // The moment a person thinks the app is finished: say what still misses.
+      const gaps = notLiveLines(preview);
+      out(options.json, { published: false, reason: "nothing to publish", ...notLiveJson(preview) }, () => {
+        console.log(`  Nothing to publish: every ${gaps.length > 0 ? "text that is ready" : "language"} is already live.`);
+        for (const line of gaps) console.log(line);
+        console.log();
+      });
       return;
     }
     if (preview.blocker) throw new Error(`Publishing is blocked: ${s(preview.blocker)}`);
@@ -615,7 +622,7 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
     // A retry with the same id joins this release instead of publishing twice. It goes live at once, unless the key's
     // person turned asking on in Lefine: then a person approves it there (the key cannot, #55), the browser opens and
     // the CLI waits for the yes. --yes only skips the question above.
-    const { run } = await callWithApproval<RunOutput>(
+    const answer = await callWithApproval<RunOutput>(
       ops,
       "strings.releases.publish",
       { appId, requestId: randomUUID() },
@@ -627,6 +634,8 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
         say: (line) => (options.json ? console.error(line) : console.log(line)),
       },
     );
+
+    const { run } = answer;
 
     // Exit 0 only when every locale was read back from the CDN: `run.status === "succeeded"`.
     // A run still going is followed through the delivery checks of the new version.
@@ -648,7 +657,7 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
     }
 
     const verified = outcome === "verified";
-    out(options.json, { published: !failed, verified, run, version: delivery.version, checks: delivery.checks }, () => {
+    out(options.json, { published: !failed, verified, run, version: delivery.version, checks: delivery.checks, ...notLiveJson(answer) }, () => {
       console.log();
       if (verified) console.log(`  ${green("✓")} Verified on the CDN.`);
       else {
@@ -656,6 +665,8 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
         for (const step of run.steps) if (step.status !== "succeeded") console.log(red(`    ${s(step.name)}: ${s(step.detail)}`));
         if (run.failure) console.log(red(`    ${s(run.failure.reason)} ${s(run.failure.fixAction)}`));
       }
+      // A missing translation is not a failed publish: said, and the exit code stays. A failed one is not live at all.
+      if (!failed) for (const line of notLiveLines(answer)) console.log(line);
       console.log();
     });
     if (!verified) process.exit(1);
@@ -686,6 +697,7 @@ export async function stringsStatusCommand(options: StringsOptions): Promise<voi
       console.log(
         `  CDN: ${checks.length === 0 ? "no check yet" : bad.length === 0 ? green("all locales verified") : red(`${bad.map((c) => s(c.locale)).join(", ")} not verified`)}`,
       );
+      for (const line of notLiveLines(preview)) console.log(line);
       console.log();
     });
   } catch (err) {

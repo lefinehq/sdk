@@ -68,10 +68,23 @@ export interface Run {
   failure?: { step: string; reason: string; fixAction: string };
 }
 
+/** A target language that misses texts after a release. `keys` names the first few. */
+export interface IncompleteLanguage {
+  locale: string;
+  missing: number;
+  /** Source texts of the app that are ready to go live. */
+  of: number;
+  keys: string[];
+}
+
 /** Result of strings.import.apply and strings.releases.publish. */
 export interface RunOutput {
   run: Run;
   replayed: boolean;
+  /** Publish: the languages that miss texts. Absent when there are none, and from an older server. */
+  incomplete?: IncompleteLanguage[];
+  /** Publish: said instead of `incomplete` when the server could not look. */
+  notChecked?: string;
 }
 
 export interface CheckPage {
@@ -97,6 +110,8 @@ export interface ReleasePreview {
   keysChanged: number;
   keysRemoved: number;
   blocker: string | null;
+  /** The languages that miss texts once this release is out. Absent when there are none, and from an older server. */
+  incomplete?: IncompleteLanguage[];
 }
 
 /** Shared with the dashboard: the blocker when every language is already live. */

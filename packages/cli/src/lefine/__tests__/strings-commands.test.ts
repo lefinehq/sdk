@@ -420,6 +420,65 @@ describe("lefine strings publish", () => {
     expect(logs.join("\n")).toContain("Verified on the CDN");
   });
 
+  const gap = { locale: "tr", missing: 1, of: 47, keys: ["cart.giftWrap"] };
+  const jsonLine = () => JSON.parse(logs.find((l) => l.startsWith("{"))!);
+
+  it("names the languages that are not live yet, in words and in --json; exit 0", async () => {
+    const incomplete = [{ locale: "de", missing: 47, of: 47, keys: ["a.b"] }, { ...gap, missing: 7, keys: ["cart.giftWrap", "cart.note"] }, { ...gap, locale: "fr" }];
+    opsServer({ "strings.releases.preview": () => preview, "strings.releases.publish": () => ({ ...RUN("succeeded"), incomplete }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    const text = logs.join("\n");
+    expect(text).toContain("Not live yet:");
+    expect(text).toContain("de misses all 47 texts");
+    expect(text).toContain("tr misses 7 texts of 47: cart.giftWrap, cart.note and 5 more");
+    expect(text).toContain("fr misses 1 text of 47: cart.giftWrap");
+
+    logs.length = 0;
+    approvalAnswers = ["approved"];
+    await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
+    expect(jsonLine()).toMatchObject({ published: true, verified: true, incomplete });
+  });
+
+  it("says when the server could not check it", async () => {
+    opsServer({ "strings.releases.preview": () => preview, "strings.releases.publish": () => ({ ...RUN("succeeded"), notChecked: "Could not be checked." }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).toContain("Could not be checked.");
+    logs.length = 0;
+    approvalAnswers = ["approved"];
+    await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
+    expect(jsonLine().notChecked).toBe("Could not be checked.");
+  });
+
+  it("an older server sends neither field: nothing new is printed", async () => {
+    opsServer({ "strings.releases.preview": () => preview, "strings.releases.publish": () => RUN("succeeded") });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).not.toContain("Not live yet");
+    logs.length = 0;
+    approvalAnswers = ["approved"];
+    await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
+    expect(jsonLine()).not.toHaveProperty("incomplete");
+    expect(jsonLine()).not.toHaveProperty("notChecked");
+  });
+
+  it("a key and a language with an ESC character are printed without it", async () => {
+    const ESC2 = String.fromCharCode(27);
+    opsServer({ "strings.releases.preview": () => preview, "strings.releases.publish": () => ({ ...RUN("succeeded"), incomplete: [{ ...gap, locale: `tr${ESC2}[2J`, keys: [`cart${ESC2}[2J.gift`] }], notChecked: `x${ESC2}[2J` }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).not.toContain(`${ESC2}[2J`);
+    expect(logs.join("\n")).toContain("cart\\x1b[2J.gift");
+  });
+
+  it("nothing to publish: still names what misses, and does not say every language is live (exit 0)", async () => {
+    const same = { ...preview, locales: preview.locales.map((l) => ({ ...l, added: 0, edited: 0 })), blocker: "Nothing to publish: every language is already live.", incomplete: [gap] };
+    opsServer({ "strings.releases.preview": () => same });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).toContain("tr misses 1 text of 47: cart.giftWrap");
+    expect(logs.join("\n")).not.toContain("every language is already live");
+    logs.length = 0;
+    await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
+    expect(jsonLine()).toMatchObject({ published: false, reason: "nothing to publish", incomplete: [gap] });
+  });
+
   it("a hostile approval link is printed without escape sequences", async () => {
     const ESC2 = String.fromCharCode(27);
     APPROVAL.url = `https://dash.lefine.ai/approvals/apr_1${ESC2}[2J`;
@@ -543,6 +602,18 @@ describe("lefine strings status", () => {
     });
     await stringsStatusCommand({ ...target(), json: true });
     expect(JSON.parse(logs[0]!)).toMatchObject({ ok: true, app: "web", pending: 3, liveVersion: "v4" });
+  });
+
+  it("names the languages that miss texts; an older server that does not say prints nothing", async () => {
+    const base = { appId: "app_web1", cdnEnabled: true, liveVersion: "v4", keysAdded: 0, keysChanged: 0, keysRemoved: 0, blocker: null, locales: [] };
+    const checks = { "strings.delivery.checks": () => ({ version: "v4", checks: [] }) };
+    opsServer({ ...checks, "strings.releases.preview": () => ({ ...base, incomplete: [{ locale: "tr", missing: 1, of: 47, keys: ["cart.giftWrap"] }] }) });
+    await stringsStatusCommand({ ...target() });
+    expect(logs.join("\n")).toContain("tr misses 1 text of 47: cart.giftWrap");
+    logs.length = 0;
+    opsServer({ ...checks, "strings.releases.preview": () => base });
+    await stringsStatusCommand({ ...target() });
+    expect(logs.join("\n")).not.toContain("Not live yet");
   });
 });
 
