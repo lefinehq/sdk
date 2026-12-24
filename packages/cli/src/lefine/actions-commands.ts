@@ -154,8 +154,8 @@ export async function runCommand(action: string, options: RunOptions, deps: Appr
       why: "This action asks first",
       openBrowser: deps.openBrowser ?? openInBrowser,
       say: (line: string) => (options.json ? console.error(line) : console.log(line)),
-      // `--input -` stays as it is: what came on stdin is not repeated on the screen.
-      rerun: rerunWith(["run", action], { "--input": options.input, "--api-url": options.apiUrl, "--json": options.json }),
+      // The input can hold private text, so inline JSON is not repeated on the screen or in a log. A file's name and - are.
+      rerun: rerunWith(["run", action], { "--input": options.input && options.input !== "-" && !options.input.startsWith("@") ? "<the same --input>" : options.input, "--api-url": options.apiUrl, "--json": options.json }),
       ...(options.approval ? { approval: options.approval } : {}),
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
       ...(deps.now ? { now: deps.now } : {}),

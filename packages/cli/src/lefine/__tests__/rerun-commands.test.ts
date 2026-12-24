@@ -166,6 +166,27 @@ describe("values and words that start with a dash", () => {
   }, 30_000);
 });
 
+describe("lefine run: the input is not repeated", () => {
+  it("inline input: a placeholder, and the words that say what goes there", async () => {
+    const waiting = start(`npx lefine run content.entries.publish --input '{"note":"a private note"}' --json`);
+    setTimeout(() => waiting.kill("SIGKILL"), 1200);
+    const said = (await new Response(waiting.stdout).text()) + (await new Response(waiting.stderr).text());
+    expect(said).toContain("Waiting for the answer");
+    expect(said).toContain("npx lefine run content.entries.publish --input '<the same --input>' --json --approval apr_");
+    expect(said).toContain("the same --input");
+    expect(said).not.toContain("private note");
+  }, 30_000);
+
+  it("a file is named as it was", async () => {
+    writeFileSync(join(folder, "in.json"), '{"note":"a private note"}');
+    const first = await killedWhileWaiting("npx lefine run content.entries.publish --input @in.json --json");
+    approve(first.id);
+    const second = await sh(first.rerun);
+    expect([second.code, second.err]).toEqual([0, ""]);
+    expect(done).toEqual(["content.entries.publish"]);
+  }, 30_000);
+});
+
 describe("init --create when the workspace has an app with that name", () => {
   const printed = (text: string) => /`(npx lefine init .*?)`/.exec(text)![1]!;
 

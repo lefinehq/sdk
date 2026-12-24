@@ -19,13 +19,20 @@ export function safeText(value: unknown): string {
   });
 }
 
+/** What was typed after a --token on this command line, also as it looks after safeText. Short ones are no keys. */
+function typedKeys(argv: string[]): string[] {
+  const typed = argv.flatMap((word, i) => (word.startsWith("--token=") ? [word.slice(8)] : argv[i - 1] === "--token" ? [word] : []));
+  return typed.flatMap((key) => [key, key.trim(), safeText(key)]).filter((key) => key.length > 5);
+}
+
 /**
  * Takes keys out of a text about a request that failed: fetch and proxies quote the whole header. `keys` are the values
- * that were sent; anything after "Bearer" and anything that looks like a Lefine key goes too.
+ * that were sent; anything after "Bearer", what was typed as a --token (also at the wrong place, where an error repeats
+ * it) and anything that looks like a Lefine key goes too.
  */
 export function hideKeys(text: string, ...keys: Array<string | undefined>): string {
   let hidden = text;
-  for (const key of keys) if (key) hidden = hidden.split(key).join("[key]");
+  for (const key of [...keys, ...typedKeys(process.argv)]) if (key) hidden = hidden.split(key).join("[key]");
   return hidden.replace(/\bbearer\s+[^'"]+/gi, "Bearer [key]").replace(/\blfn_[A-Za-z0-9_-]{6,}/g, "[key]");
 }
 

@@ -87,6 +87,43 @@ describe("doctor --threshold: the exit code of the real process", () => {
   });
 });
 
+describe("a key after an option that lost its value", () => {
+  // One a Lefine key looks like, one it does not, and a broken paste.
+  const keys = ["lfn_typed_here_123", "typed-here-123", "lfn_ty/typed-here-123", "lfn_ty\ntyped here-123"];
+  const commands = [
+    ["strings", "publish", "--project"],
+    ["strings", "pull", "--project"],
+    ["strings", "pull", "--project", APP.id, "--since"],
+    ["strings", "pull", "--project", APP.id, "--locales"],
+    ["strings", "keys", "create", "--text"],
+    ["init", "--create"],
+    ["init", "--app"],
+    ["content", "pages", "--project"],
+    ["run"],
+    ["actions"],
+  ];
+  for (const command of commands)
+    it(`${command.join(" ")} --token=<key>`, async () => {
+      const before = calls.length;
+      for (const key of keys)
+        for (const json of [[], ["--json"]]) {
+          const r = await cli(...command, `--token=${key}`, ...json);
+          for (const part of ["here_123", "here-123", "lfn_ty"]) expect(r.out + r.err).not.toContain(part);
+          expect(r.code).toBe(1);
+          if (json.length > 0) expect(JSON.parse(r.out).ok).toBe(false);
+        }
+      expect(calls.length).toBe(before);
+    }, 30_000);
+
+  it("--token <key> as two words: the key lands where a name goes, and is not repeated", async () => {
+    for (const json of [[], ["--json"]]) {
+      const r = await cli("strings", "keys", "create", "--text", "--token", "typed-here-123", ...json);
+      expect(r.out + r.err).not.toContain("here-123");
+      expect(r.code).toBe(1);
+    }
+  });
+});
+
 describe("a wrong command line", () => {
   const wrong: Array<[string[], string]> = [
     [["init", "--json", "--create"], "--create"],

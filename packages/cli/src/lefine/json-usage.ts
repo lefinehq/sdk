@@ -12,12 +12,18 @@ const withoutKeys = (text: string) => hideKeys(text.replace(/(--token)=[\s\S]*'/
 /** Call it before the commands are added: they take the exit callback over from the program when they are made. */
 export function jsonUsageErrors(program: Command, argv: string[] = process.argv): void {
   program.configureOutput({ outputError: (text, write) => write(withoutKeys(text)) });
+  // `--project --token=<key>`: the key would be the project, to be sent, stored or repeated.
+  program.hook("preAction", (_program, command) => {
+    const values = command.opts() as Record<string, unknown>;
+    for (const option of command.options)
+      if ([values[option.attributeName()]].flat().some((v) => typeof v === "string" && v.startsWith("--token="))) command.error(`error: option '${option.flags}' argument missing`, { code: "commander.optionMissingArgument" });
+  });
   if (!argv.includes("--json")) return;
 
   program.exitOverride((err) => {
     if (err.exitCode !== 0) {
-      const said = err.code === "commander.help" ? "This needs a command. See `lefine --help`." : err.message.replace(/^error: /, "").replace(/\s*\n\s*/g, " ");
-      console.log(safeJson({ ok: false, code: "ERROR", error: safeText(withoutKeys(said)) }));
+      const said = err.code === "commander.help" ? "This needs a command. See `lefine --help`." : err.message.replace(/^error: /, "");
+      console.log(safeJson({ ok: false, code: "ERROR", error: safeText(withoutKeys(said).replace(/\s*\n\s*/g, " ")) }));
     }
     process.exit(err.exitCode);
   });
