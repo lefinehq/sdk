@@ -595,6 +595,18 @@ describe("lefine strings publish", () => {
     expect(ops(calls)).toEqual(["strings.releases.preview"]);
   });
 
+  it("nothing to publish in other words is still not an error; nothing approved yet is one", async () => {
+    const same = { ...preview, locales: preview.locales.map((l) => ({ ...l, added: 0, edited: 0 })) };
+    opsServer({ "strings.releases.preview": () => ({ ...same, blocker: "Nothing to publish: every text that is ready is already live." }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).toContain("Nothing to publish");
+    logs.length = 0;
+    opsServer({ "strings.releases.preview": () => ({ ...same, blocker: "Nothing to publish: no translation is reviewed or approved yet." }) });
+    await expect(stringsPublishCommand({ ...target(), yes: true }, quick)).rejects.toThrow("exit:1");
+    expect(logs.join("\n")).toContain("no translation is reviewed or approved yet");
+    expect(ops(calls)).toEqual(["strings.releases.preview", "strings.releases.preview"]);
+  });
+
   it("stops with the reason when publishing is blocked", async () => {
     opsServer({ "strings.releases.preview": () => ({ ...preview, blocker: "CDN is off for this app" }) });
     await expect(stringsPublishCommand({ ...target(), yes: true }, quick)).rejects.toThrow("exit:1");

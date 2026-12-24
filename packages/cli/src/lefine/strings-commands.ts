@@ -602,7 +602,7 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
       }
       console.log();
     }
-    if (preview.blocker === NOTHING_TO_PUBLISH || (!preview.blocker && changed === 0)) {
+    if (preview.blocker?.startsWith(NOTHING_TO_PUBLISH) || (!preview.blocker && changed === 0)) {
       // The moment a person thinks the app is finished: say what still misses.
       const gaps = notLiveLines(preview);
       out(options.json, { published: false, reason: "nothing to publish", ...notLiveJson(preview) }, () => {

@@ -114,8 +114,12 @@ export interface ReleasePreview {
   incomplete?: IncompleteLanguage[];
 }
 
-/** Shared with the dashboard: the blocker when every language is already live. */
-export const NOTHING_TO_PUBLISH = "Nothing to publish: every language is already live.";
+/**
+ * How the server's blocker starts when everything that is ready is live ("Nothing to publish: every language is already
+ * live."): not an error. Only the start, so the server can say the rest in other words. "Nothing to publish: no
+ * translation is reviewed or approved yet." is an error: something is waiting for a person.
+ */
+export const NOTHING_TO_PUBLISH = "Nothing to publish: every";
 
 export interface DeliveryCheck {
   locale: string;
