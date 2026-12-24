@@ -14,7 +14,7 @@ import { fail, loginCommand, out, type GlobalOptions } from "./auth-commands.js"
 import { callWithApproval, createOpClient } from "./client.js";
 import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { describeApp, detectFramework, installCommand, LOCALE, packageDeps, pickSample, planInit, renderNextLefine, type SampleText } from "./init-scaffold.js";
-import { rerunCommand } from "./rerun.js";
+import { rerunCommand, rerunWith } from "./rerun.js";
 import { safeText } from "./safe-text.js";
 import { waitFor, type Approvals } from "./strings-manage.js";
 import { canonicalLocale } from "./strings-commands.js";
@@ -101,7 +101,7 @@ async function createApp(ops: ReturnType<typeof createOpClient>, options: InitOp
     }
   }
   // The same flags make the same input: the server ties the person's yes to it.
-  const rerun = rerunCommand(["init"], { "--create": name, "--new": options.new, "--source-locale": options.sourceLocale, "--languages": options.languages, ...sameFolder(options) });
+  const rerun = rerunWith(["init"], { "--create": name, "--new": options.new, "--source-locale": options.sourceLocale, "--languages": options.languages, ...sameFolder(options) });
   const created = await callWithApproval<AppSummary>(ops, "strings.apps.create", input, waitFor("A new app counts against the plan's project limit", options.json, deps, rerun, options.approval));
   // The server answers with the app as stored; the list shape (keyCount) is filled for the scaffold.
   return { ...created, keyCount: created.keyCount ?? 0, targetLocales: created.targetLocales ?? targetLocales };

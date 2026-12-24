@@ -13,7 +13,7 @@ import { bold, cyan, dim, yellow } from "../utils/colors.js";
 import { fail, openInBrowser, out, type GlobalOptions } from "./auth-commands.js";
 import { callWithApproval, createOpClient, LefineError, networkError } from "./client.js";
 import { resolveLefineAuth } from "./credentials.js";
-import { rerunCommand } from "./rerun.js";
+import { rerunWith } from "./rerun.js";
 import { safeJson, safeText as s } from "./safe-text.js";
 
 /** The MCP era the CLI speaks for one stateless request (no initialize needed). */
@@ -155,7 +155,7 @@ export async function runCommand(action: string, options: RunOptions, deps: Appr
       openBrowser: deps.openBrowser ?? openInBrowser,
       say: (line: string) => (options.json ? console.error(line) : console.log(line)),
       // `--input -` stays as it is: what came on stdin is not repeated on the screen.
-      rerun: rerunCommand(["run", action], { "--input": options.input, "--api-url": options.apiUrl, "--json": options.json }),
+      rerun: rerunWith(["run", action], { "--input": options.input, "--api-url": options.apiUrl, "--json": options.json }),
       ...(options.approval ? { approval: options.approval } : {}),
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
       ...(deps.now ? { now: deps.now } : {}),

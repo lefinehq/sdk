@@ -18,7 +18,7 @@ import { callWithApproval, createOpClient, LefineError, type OpClient } from "./
 import type { ContentOptions } from "./content-manage.js";
 import { failContent, pickContentProject } from "./content-types.js";
 import { resolveLefineAuth } from "./credentials.js";
-import { rerunCommand } from "./rerun.js";
+import { rerunWith } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
 import { confirmOrExplain, type Ask } from "./strings-commands.js";
 
@@ -198,7 +198,7 @@ export async function contentPushCommand(options: ContentPushOptions, deps: Deps
     // Types go one by one, in the file's order. The one that waited is the first that still differs in a later run,
     // and there it goes before the new ones (approvedFirst).
     let approval = options.approval;
-    const rerun = rerunCommand(["content", "push"], { "--config": options.config, "--dir": options.dir, "--project": options.project, "--yes": true, "--api-url": options.apiUrl, "--json": options.json });
+    const rerun = rerunWith(["content", "push"], { "--config": options.config, "--dir": options.dir, "--project": options.project, "--yes": true, "--api-url": options.apiUrl, "--json": options.json });
     for (const p of ordered) {
       if (p.action === "create") {
         await ops.callOp("content.collections.create", {

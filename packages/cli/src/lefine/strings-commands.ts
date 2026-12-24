@@ -20,7 +20,7 @@ import { callWithApproval, LefineError, createOpClient, getMe, type OpClient } f
 import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { githubActionsAuth } from "./github-oidc.js";
 import { notLiveJson, notLiveLines } from "./not-live.js";
-import { rerunCommand } from "./rerun.js";
+import { rerunWith } from "./rerun.js";
 import { safeText } from "./safe-text.js";
 import { detectBinding, fetchSourceKeys, renderStringsTypes, type TypesBinding } from "./strings-types.js";
 import {
@@ -638,7 +638,7 @@ export async function stringsPublishCommand(options: StringsOptions & { approval
         openBrowser: deps.openBrowser ?? openInBrowser,
         ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
         say: (line) => (options.json ? console.error(line) : console.log(line)),
-        rerun: rerunCommand(["strings", "publish"], { "--project": options.project, "--dir": options.dir, "--yes": true, "--api-url": options.apiUrl, "--json": options.json }),
+        rerun: rerunWith(["strings", "publish"], { "--project": options.project, "--dir": options.dir, "--yes": true, "--api-url": options.apiUrl, "--json": options.json }),
         ...(options.approval ? { approval: options.approval } : {}),
       },
     );

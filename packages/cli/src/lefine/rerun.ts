@@ -6,8 +6,23 @@ export function shellWord(word: string): string {
   return process.platform === "win32" ? `"${word.replace(/"/g, '\\"')}"` : `'${word.replace(/'/g, "'\\''")}'`;
 }
 
-/** `npx lefine <words> <flags>`. A flag that is undefined or false was not used and is left out; true has no value. */
+/**
+ * `npx lefine <words> <flags>`. A flag that is undefined or false was not used and is left out; true has no value.
+ * A value that starts with a dash is given as --flag=value, and such a word comes last, after `--`: else it reads as a flag.
+ */
 export function rerunCommand(words: string[], flags: Record<string, string | boolean | undefined>): string {
-  const used = Object.entries(flags).flatMap(([flag, value]) => (value === undefined || value === false ? [] : value === true ? [flag] : [flag, value]));
-  return ["npx", "lefine", ...words, ...used].map(shellWord).join(" ");
+  const used = Object.entries(flags).flatMap(([flag, value]) => {
+    if (value === undefined || value === false) return [];
+    if (value === true) return [flag];
+    return value.startsWith("-") ? [`${flag}=${value}`] : [flag, value];
+  });
+  const dashed = words.findIndex((word) => word.startsWith("-"));
+  const [before, after] = dashed === -1 ? [words, []] : [words.slice(0, dashed), ["--", ...words.slice(dashed)]];
+  return ["npx", "lefine", ...before, ...used, ...after].map(shellWord).join(" ");
 }
+
+/** The same command with the approval's id, which is known once the server asked. */
+export const rerunWith =
+  (words: string[], flags: Record<string, string | boolean | undefined>) =>
+  (approval: string): string =>
+    rerunCommand(words, { ...flags, "--approval": approval });

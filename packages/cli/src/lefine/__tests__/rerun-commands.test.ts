@@ -17,10 +17,12 @@ let root: string;
 let folder: string;
 let server: ReturnType<typeof Bun.serve>;
 let apps: Array<typeof APP>;
-const ASKS = new Set(["strings.apps.create", "strings.releases.publish", "content.entries.publish", "content.collections.update"]);
+const ASKS = new Set(["strings.apps.create", "strings.releases.publish", "content.entries.publish", "content.collections.update", "strings.keys.delete"]);
 let approvals: Map<string, { call: string; status: "pending" | "approved" | "used" }>;
 /** The actions that ran with a person's yes. */
 let done: string[];
+/** The name of the app that was made. */
+let created: string;
 /** Every request the server got. */
 let requests: string[];
 const PROJECT = { id: "prj_1", slug: "blog", name: "Blog", sourceLocale: "en", targetLocales: ["de"], collectionCount: 2, entryCount: 1 };
@@ -34,11 +36,16 @@ function answer(name: string, input: any): unknown {
       return { items: apps };
     case "strings.apps.create":
       apps = [APP];
+      created = input.name;
       return APP;
     case "strings.releases.preview":
       return { appId: APP.id, cdnEnabled: true, liveVersion: live ? "v2" : "v1", locales: [{ locale: "en", willServe: 2, draftsExcluded: 0, added: live ? 0 : 1, edited: 0, removed: 0 }], keysAdded: 0, keysChanged: 0, keysRemoved: 0, blocker: live ? "Nothing to publish: every language is already live." : null };
     case "strings.releases.publish":
       return { run: { id: "run_1", status: "succeeded", steps: [], counts: { source: 2, pushed: 2, live: 2 }, tally: { created: 0, updated: 0, skipped: 0, dropped: 0 } }, replayed: false };
+    case "strings.keys.list":
+      return { items: [{ id: `key_${input.search}`, key: input.search, namespace: input.namespace, translations: {} }], nextCursor: null };
+    case "strings.keys.delete":
+      return { deleted: input.keyIds.length };
     case "content.projects.list":
       return { items: [PROJECT] };
     case "content.entries.get":
@@ -127,6 +134,38 @@ describe("rerunCommand", () => {
   });
 });
 
+describe("values and words that start with a dash", () => {
+  it("rerunCommand gives them so that the CLI reads them back", () => {
+    expect(rerunCommand(["init"], { "--create": "--force", "--dir": "-x", "--json": true })).toBe("npx lefine init --create=--force --dir=-x --json");
+    expect(rerunCommand(["strings", "keys", "delete", "nav.home", "-nav.old"], { "--yes": true })).toBe("npx lefine strings keys delete nav.home --yes -- -nav.old");
+  });
+
+  it("an app named like a flag: the wait prints a command that makes that app", async () => {
+    // `--create=--json` with --json is a name, not a missing one.
+    for (const name of ["--force", "--json"]) {
+      apps = [];
+      done = [];
+      const first = await killedWhileWaiting(`npx lefine init --create=${name} -d "it's my shop" --no-install --force --json`);
+      expect(first.rerun).toContain(`--create=${name} `);
+      approve(first.id);
+      const second = await sh(first.rerun);
+      expect([second.code, second.err]).toEqual([0, ""]);
+      expect(done).toEqual(["strings.apps.create"]);
+      expect(created).toBe(name);
+    }
+  }, 30_000);
+
+  it("a key that starts with a dash", async () => {
+    apps = [APP];
+    const first = await killedWhileWaiting(`npx lefine strings keys delete --project ${APP.id} --yes --json -- nav.home -nav.old`);
+    approve(first.id);
+    const second = await sh(first.rerun);
+    expect([second.code, second.err]).toEqual([0, ""]);
+    expect(JSON.parse(second.out)).toMatchObject({ ok: true, deleted: 2 });
+    expect(done).toEqual(["strings.keys.delete"]);
+  }, 30_000);
+});
+
 describe("init --create when the workspace has an app with that name", () => {
   const printed = (text: string) => /`(npx lefine init .*?)`/.exec(text)![1]!;
 
@@ -160,7 +199,7 @@ async function killedWhileWaiting(command: string): Promise<{ id: string; rerun:
   // With --json the waiting lines are on stderr, so that is what is read here.
   const reader = proc.stderr.getReader();
   const words = new TextDecoder();
-  const printed = () => /^\s*(npx lefine .* --approval (apr_\d+))\s*$/m.exec(said);
+  const printed = () => /^\s*(npx lefine .* --approval (apr_\d+).*?)\s*$/m.exec(said);
   const late = setTimeout(() => proc.kill("SIGKILL"), 5000);
   while (!printed()) {
     const { value, done: end } = await reader.read();

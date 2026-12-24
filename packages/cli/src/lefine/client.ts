@@ -5,7 +5,6 @@
  */
 
 import type { LefineWorkspace } from "./credentials.js";
-import { shellWord } from "./rerun.js";
 import { hideKeys, safeText } from "./safe-text.js";
 
 export type OpErrorCode =
@@ -242,8 +241,8 @@ export interface ApprovalWaitDeps {
   say?: (line: string) => void;
   /** Why it asks, first words of the line: default "This goes live" (a publish). */
   why?: string;
-  /** The command that sends this same input again (rerunCommand), without --approval. */
-  rerun?: string;
+  /** The command that sends this same input again with an approval's id (rerunWith). */
+  rerun?: (approval: string) => string;
   /** --approval: a person answered an earlier run, so nothing waits here. */
   approval?: string;
 }
@@ -257,7 +256,7 @@ export interface ApprovalWaitDeps {
  * nothing. The server ties an approval to the exact input, so that command must send the same one.
  */
 export async function callWithApproval<T>(ops: OpClient, name: string, input: unknown, deps: ApprovalWaitDeps = {}): Promise<T> {
-  const later = (id: string) => (deps.rerun ? `${deps.rerun} --approval ${shellWord(safeText(id))}` : undefined);
+  const later = (id: string) => deps.rerun?.(safeText(id));
   if (deps.approval) {
     return ops.callOp<T>(name, input, { approval: deps.approval }).catch((err: unknown) => {
       if (err instanceof LefineError && err.code === "APPROVAL_PENDING" && err.approval) throw new LefineError(err.code, err.message, err.approval, later(err.approval.id));

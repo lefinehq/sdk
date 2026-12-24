@@ -9,7 +9,7 @@ import { openInBrowser, out, type GlobalOptions } from "./auth-commands.js";
 import { callWithApproval, createOpClient, LefineError, type OpClient } from "./client.js";
 import { failContent, pickContentProject } from "./content-types.js";
 import { resolveLefineAuth } from "./credentials.js";
-import { rerunCommand } from "./rerun.js";
+import { rerunWith } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
 import { canonicalLocale, confirmOrExplain, type Ask } from "./strings-commands.js";
 
@@ -291,7 +291,7 @@ export async function contentPublishCommand(id: string, options: ContentPublishO
     const saved = await callWithApproval<{ id: string; headVersionNo: number; locales: PageLocale[] }>(ops, "content.entries.publish", input, {
       openBrowser: deps.openBrowser ?? openInBrowser,
       say: (line: string) => (options.json ? console.error(line) : console.log(line)),
-      rerun: rerunCommand(["content", "publish", page.id], { "--locales": options.locales, "--yes": true, "--project": options.project, "--api-url": options.apiUrl, "--json": options.json }),
+      rerun: rerunWith(["content", "publish", page.id], { "--locales": options.locales, "--yes": true, "--project": options.project, "--api-url": options.apiUrl, "--json": options.json }),
       ...(options.approval ? { approval: options.approval } : {}),
       ...(deps.sleep ? { sleep: deps.sleep } : {}),
       ...(deps.now ? { now: deps.now } : {}),

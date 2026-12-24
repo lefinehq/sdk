@@ -9,7 +9,7 @@ import { bold, cyan, dim, green, red, yellow } from "../utils/colors.js";
 import { fail, openInBrowser, out } from "./auth-commands.js";
 import { callWithApproval, type OpClient } from "./client.js";
 import { confirmOrExplain, loadAnalyzer, openSession, resolveTarget, type Ask, type StringsOptions } from "./strings-commands.js";
-import { rerunCommand } from "./rerun.js";
+import { rerunWith } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
 
 /** The API's limits (strings.keys.usage). */
@@ -179,7 +179,7 @@ export async function stringsUnusedCommand(options: UsageOptions, deps: UsageDep
           why: "Deleting keys cannot be undone",
           openBrowser: deps.openBrowser ?? openInBrowser,
           say,
-          rerun: rerunCommand(["strings", "unused"], { "--delete": true, "--namespace": options.namespace, "--ci": options.ci, "--yes": true, "--project": options.project, "--dir": options.dir, "--api-url": options.apiUrl, "--json": options.json }),
+          rerun: rerunWith(["strings", "unused"], { "--delete": true, "--namespace": options.namespace, "--ci": options.ci, "--yes": true, "--project": options.project, "--dir": options.dir, "--api-url": options.apiUrl, "--json": options.json }),
           ...(i === 0 && options.approval ? { approval: options.approval } : {}),
           ...(deps.sleep ? { sleep: deps.sleep } : {}),
           ...(deps.now ? { now: deps.now } : {}),
