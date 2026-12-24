@@ -83,6 +83,8 @@ beforeEach(() => {
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req) {
+      // Not the CLI, which never sends HEAD: some terminals probe every new local port.
+      if (req.method === "HEAD") return new Response(null);
       const { pathname } = new URL(req.url);
       requests.push(pathname);
       const asked = approvals.get(pathname.split("/v1/approvals/")[1] ?? "");

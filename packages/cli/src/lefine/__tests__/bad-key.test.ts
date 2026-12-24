@@ -27,6 +27,8 @@ beforeAll(() => {
     port: 0,
     hostname: "127.0.0.1",
     fetch(req) {
+      // Not the CLI, which never sends HEAD: some terminals probe every new local port.
+      if (req.method === "HEAD") return new Response(null);
       seen.push(req.headers.get("authorization"));
       return Response.json({ user: { email: "a@example.com" }, workspace: { id: "w", slug: "acme", name: "Acme" }, scopes: [], apps: null });
     },

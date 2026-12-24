@@ -20,6 +20,8 @@ beforeAll(() => {
     port: 0,
     hostname: "127.0.0.1",
     fetch(req) {
+      // Not the CLI, which never sends HEAD: some terminals probe every new local port.
+      if (req.method === "HEAD") return new Response(null);
       const name = new URL(req.url).pathname.split("/v1/ops/")[1] ?? "";
       calls.push(name);
       const data = {
