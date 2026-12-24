@@ -18,6 +18,7 @@ export type OpErrorCode =
   | "MODULE_OFF"
   | "BAD_INPUT"
   | "CONFLICT"
+  | "PAYMENT_REQUIRED"
   | "INTERNAL"
   | "NETWORK";
 
@@ -68,6 +69,9 @@ export function explainError(err: LefineError): string {
       return `The server rejected the input: ${bare(err.message)}.`;
     case "CONFLICT":
       return `Something changed while you were working: ${bare(err.message)}. Preview again and retry.`;
+    case "PAYMENT_REQUIRED":
+      // The server says what is missing and where to get it.
+      return err.message;
     case "NETWORK":
       return `Could not reach Lefine: ${bare(err.message)}. Check your connection or --api-url.`;
     default:

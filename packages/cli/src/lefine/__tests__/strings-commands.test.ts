@@ -479,6 +479,17 @@ describe("lefine strings publish", () => {
     expect(jsonLine()).toMatchObject({ published: false, reason: "nothing to publish", incomplete: [gap] });
   });
 
+  it("no plan: prints the server's own message, not a broken server (exit 1)", async () => {
+    const message = "This workspace has no plan yet. Start the trial in Lefine to continue.";
+    opsServer({ "strings.releases.preview": () => ({ error: { code: "PAYMENT_REQUIRED", message } }) });
+    await expect(stringsPublishCommand({ ...target(), yes: true }, quick)).rejects.toThrow("exit:1");
+    expect(logs.join("\n")).toContain(message);
+    expect(logs.join("\n")).not.toMatch(/internal error|support/);
+    logs.length = 0;
+    await expect(stringsPublishCommand({ ...target(), yes: true, json: true }, quick)).rejects.toThrow("exit:1");
+    expect(JSON.parse(logs[0]!)).toEqual({ ok: false, code: "PAYMENT_REQUIRED", error: message });
+  });
+
   it("a hostile approval link is printed without escape sequences", async () => {
     const ESC2 = String.fromCharCode(27);
     APPROVAL.url = `https://dash.lefine.ai/approvals/apr_1${ESC2}[2J`;
