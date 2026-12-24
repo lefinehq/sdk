@@ -14,6 +14,7 @@ import { fail, loginCommand, out, type GlobalOptions } from "./auth-commands.js"
 import { callWithApproval, createOpClient } from "./client.js";
 import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { describeApp, detectFramework, installCommand, LOCALE, packageDeps, pickSample, planInit, renderNextLefine, type SampleText } from "./init-scaffold.js";
+import { rerunCommand } from "./rerun.js";
 import { safeText } from "./safe-text.js";
 import { waitFor, type Approvals } from "./strings-manage.js";
 import { canonicalLocale } from "./strings-commands.js";
@@ -64,6 +65,16 @@ async function liveSample(cdn: string, app: AppSummary): Promise<SampleText | nu
 
 const FRAMEWORK_NAME = { next: "Next.js", "tanstack-start": "TanStack Start", react: "React" } as const;
 
+/** What a printed `init` command repeats: where the files go, and how it was run. */
+const sameFolder = (options: InitOptions) => ({
+  "--dir": options.dir,
+  "--output": options.output,
+  "--force": options.force,
+  "--no-install": options.install === false,
+  "--api-url": options.apiUrl,
+  "--json": options.json,
+});
+
 /** strings.apps.create for `init --create`: the input is built here, the owner/admin check and the plan limit stay on the server. */
 async function createApp(ops: ReturnType<typeof createOpClient>, options: InitOptions, framework: keyof typeof FRAMEWORK_NAME, deps: Approvals): Promise<AppSummary> {
   const name = (options.create ?? "").trim();
@@ -83,7 +94,7 @@ async function createApp(ops: ReturnType<typeof createOpClient>, options: InitOp
     const found = itemsOf<AppSummary>(await ops.callOp("strings.apps.list", {})).find((a) => same(a.name) === same(name));
     if (found) {
       throw new Error(
-        `This workspace already has an app named ${safeText(found.name)} (${safeText(found.id)}). Connect this folder to it: \`npx lefine init --app ${safeText(found.id)}\`. To make a second app anyway, add \`--new\`.`,
+        `This workspace already has an app named ${safeText(found.name)} (${safeText(found.id)}). Connect this folder to it: \`${rerunCommand(["init"], { "--app": safeText(found.id), ...sameFolder(options) })}\`. To make a second app anyway, add \`--new\`.`,
       );
     }
   }
