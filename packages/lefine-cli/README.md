@@ -40,7 +40,7 @@ lefine init
 Signs you in if needed, asks which app this folder is, installs `lefine`, and writes `lefine.ts` plus a first translated page. It works for Next.js and TanStack Start. After this, every command below finds the app from `lefine.ts`, so you do not pass `-p`.
 
 - `--app <id|slug>` picks the app without the question (CI).
-- `--create <name>` makes a new Strings app first (`--source-locale`, default `en`; `--languages de,pt-BR`) and writes `lefine.ts` for it. Creating counts against the plan, so a person approves it in Lefine; the CLI prints the link and waits. It never replaces an existing `lefine.ts`, and it makes a Strings app only: a Content project is made in Lefine or with the server's `content.projects.create`.
+- `--create <name>` makes a new Strings app first (`--source-locale`, default `en`; `--languages de,pt-BR`) and writes `lefine.ts` for it. If asking is on in Lefine, a person approves the new app there; the CLI prints the link and waits. It never replaces an existing `lefine.ts`, and it makes a Strings app only: a Content project is made in Lefine or with the server's `content.projects.create`.
 - `-d <path>` is the app's folder, `-o <path>` is where `lefine.ts` goes.
 - `--force` replaces an existing `lefine.ts` (never your pages). `--no-install` leaves `package.json` alone.
 
@@ -96,7 +96,7 @@ lefine strings missing
 ```sh
 lefine strings publish
 ```
-A person approves the publish in Lefine (the CLI opens the page and waits). Then it publishes and waits until every locale is read back from the CDN. `--yes` only skips the question in the terminal.
+Publishes and waits until every locale is read back from the CDN. It goes live at once, unless you turned asking on in Lefine (Settings › API keys): then the CLI opens the approval page and waits for a yes. `--yes` only skips the question in the terminal.
 
 ```sh
 lefine strings keys list
@@ -113,7 +113,7 @@ Recent syncs, imports and publishes, or one run with its steps. `--kind` and `--
 ```sh
 lefine strings languages add de
 ```
-Adds a language to the app. A person approves it in Lefine.
+Adds a language to the app. If asking is on in Lefine, a person approves it there first.
 
 ```sh
 lefine strings languages remove de
@@ -157,12 +157,12 @@ lefine content page <id>
 ```sh
 lefine content publish <id>
 ```
-Publishes a page's latest version. A person approves it in Lefine and the CLI waits. `--locales de,fr` limits the languages.
+Publishes a page's latest version. It goes live at once, unless you turned asking on in Lefine (Settings › API keys). `--locales de,fr` limits the languages.
 
 ```sh
 lefine content push
 ```
-Makes Lefine's content types match your `lefine.config.ts`. It shows the diff first and never deletes. A type change is approved in Lefine. `--dry-run` shows the diff and stops, `-c <path>` picks another config.
+Makes Lefine's content types match your `lefine.config.ts`. It shows the diff first and never deletes. If asking is on in Lefine, a person approves a type change there. `--dry-run` shows the diff and stops, `-c <path>` picks another config.
 
 ```sh
 lefine content types

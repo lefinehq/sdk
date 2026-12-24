@@ -180,7 +180,7 @@ export async function contentPushCommand(options: ContentPushOptions, deps: Deps
           fields: p.config.fields,
         });
       } else {
-        // A change of a type asks first: a person approves it in Lefine (the card shows the same plan as above).
+        // If asking is on in Lefine, a person approves a change of a type there (the card shows the same plan as above).
         await callWithApproval(
           ops,
           "content.collections.update",

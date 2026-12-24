@@ -612,8 +612,9 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
       return;
     }
 
-    // A retry with the same id joins this release instead of publishing twice. A person approves it in Lefine: the
-    // key cannot (#55), so --yes only skips the question above; the browser opens and the CLI waits for the yes.
+    // A retry with the same id joins this release instead of publishing twice. It goes live at once, unless the key's
+    // person turned asking on in Lefine: then a person approves it there (the key cannot, #55), the browser opens and
+    // the CLI waits for the yes. --yes only skips the question above.
     const { run } = await callWithApproval<RunOutput>(
       ops,
       "strings.releases.publish",

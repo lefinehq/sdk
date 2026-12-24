@@ -74,7 +74,7 @@ program
   .command("init")
   .description("Sign in, pick the app, install lefine, and write lefine.ts plus a first translated page for Next or TanStack Start")
   .option("--app <id|slug>", "The app, without the question (CI)")
-  .option("--create <name>", "Create a new Strings app with this name first (a person approves it in Lefine)")
+  .option("--create <name>", "Create a new Strings app with this name first. Asks a person first if asking is on in Lefine")
   .option("--source-locale <tag>", "With --create: the source language (default: en)")
   .option("--languages <tags>", "With --create: target languages, comma separated (e.g. de,pt-BR)")
   .option("-d, --dir <path>", "The app's directory")
@@ -151,8 +151,8 @@ projectOptions(strings.command("missing").description("Names in your code with n
   .option("--namespace <name>", "Only this namespace")
   .action((options) => stringsMissingCommand(options));
 
-projectOptions(strings.command("publish").description("Publish to the CDN after a person approves it in Lefine, and wait until every locale is verified"))
-  .option("-y, --yes", "Skip the question here; a person still approves the publish in Lefine (the CLI opens the page and waits)")
+projectOptions(strings.command("publish").description("Publish to the CDN and wait until every locale is verified. Goes live at once, unless you turned asking on in Lefine (Settings › API keys)"))
+  .option("-y, --yes", "Skip the question here. If asking is on in Lefine, the CLI opens the page and waits for a yes")
   .action((options) => stringsPublishCommand(options));
 
 projectOptions(strings.command("status").description("Live revision, pending changes and the last CDN check")).action(
@@ -192,7 +192,7 @@ projectOptions(strings.command("runs [id]").description("Recent syncs, imports a
   .action((id, options) => runsCommand(id, options));
 
 const languages = strings.command("languages").description("The app's languages");
-projectOptions(languages.command("add <locale>").description("Add a language (a person approves it in Lefine)"))
+projectOptions(languages.command("add <locale>").description("Add a language. Asks a person first if asking is on in Lefine"))
   .option("--approval <id>", "Run an add a person already approved")
   .action((locale, options) => languagesAddCommand(locale, options));
 projectOptions(languages.command("remove <locale>").description("Remove a language and its translations (a person approves it in Lefine)"))
@@ -245,7 +245,7 @@ projectOptions(trust.command("add <owner/name>").description("Let this repositor
   .option("--repository-id <id>", "GitHub's numeric id (default: from gh or GitHub's API)")
   .option("--ref <ref>", "Only runs on this branch or ref (main, refs/tags/v1)")
   .option("--environment <name>", "Only jobs in this GitHub environment")
-  .option("--level <level>", "read, write or publish (default write; a publish still asks a person)")
+  .option("--level <level>", "read, write or publish (default write). With publish, a publish goes live at once, unless the person who added the trust turned asking on in Lefine")
   .option("--approval <id>", "Run an add a person already approved")
   .action((repository, options) => ciTrustAddCommand(repository, options));
 
@@ -280,17 +280,17 @@ contentOptions(content.command("pages").description("A project's pages, newest f
 
 contentOptions(content.command("page <id>").description("One page: its languages and its data")).action((id, options) => contentPageCommand(id, options));
 
-contentOptions(content.command("publish <id>").description("Publish a page's latest version (a person approves it in Lefine; the CLI opens the page and waits)"))
+contentOptions(content.command("publish <id>").description("Publish a page's latest version. Goes live at once, unless you turned asking on in Lefine (Settings › API keys)"))
   .option("--locales <codes>", "Comma-separated languages (default: every language of the project)")
   .option("--approval <id>", "Run a publish a person already approved")
-  .option("-y, --yes", "Skip the question here; a person still approves in Lefine")
+  .option("-y, --yes", "Skip the question here. If asking is on in Lefine, the CLI opens the page and waits for a yes")
   .action((id, options) => contentPublishCommand(id, options));
 
-contentOptions(content.command("push").description("Make Lefine's content types match lefine.config.ts: shows the diff first, never deletes; a type change is approved in Lefine"))
+contentOptions(content.command("push").description("Make Lefine's content types match lefine.config.ts: shows the diff first, never deletes. A type change asks a person first if asking is on in Lefine"))
   .option("-c, --config <path>", "Config file (default: lefine.config.ts, .mts, .mjs, .js or .json here)")
   .option("-d, --dir <path>", "Directory to look in")
   .option("--dry-run", "Show what would change and stop")
-  .option("-y, --yes", "Skip the question here; a type change is still approved in Lefine")
+  .option("-y, --yes", "Skip the question here. If asking is on in Lefine, the CLI opens the page and waits for a yes")
   .action((options) => contentPushCommand(options));
 
 content

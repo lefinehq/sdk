@@ -28,7 +28,7 @@ export interface InitOptions extends GlobalOptions {
   force?: boolean;
   /** Commander's --no-install: do not add `lefine` to the app. */
   install?: boolean;
-  /** Create a Strings app with this name instead of picking one (strings.apps.create; a person approves it in Lefine). */
+  /** Create a Strings app with this name instead of picking one (strings.apps.create; asks a person first if asking is on). */
   create?: string;
   /** The new app's source language, with --create (default en). */
   sourceLocale?: string;

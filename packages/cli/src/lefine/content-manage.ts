@@ -1,7 +1,7 @@
 /**
  * `lefine content projects | pages | page <id> | publish <id>` (#30, "lefine content …"). Each is one action of
- * /v1/ops, the same ones the MCP server uses. A publish goes live, so a person approves it in Lefine, as a strings
- * publish does; the CLI opens the page and waits.
+ * /v1/ops, the same ones the MCP server uses. A publish goes live at once, as a strings publish does, unless the
+ * key's person turned asking on in Lefine: then the CLI opens the approval page and waits.
  */
 
 import { bold, cyan, dim, green, yellow } from "../utils/colors.js";
