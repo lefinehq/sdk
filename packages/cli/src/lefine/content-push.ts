@@ -119,6 +119,28 @@ export async function planContentPush(ops: OpClient, projectId: string, config: 
   return plan;
 }
 
+/** The types these fields link to, at any depth: a relationship's `relationTo`, a join's `collection`. */
+function linkedTypes(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(linkedTypes);
+  if (!isObject(value)) return [];
+  const own = value.type === "relationship" ? value.relationTo : value.type === "join" ? value.collection : undefined;
+  return [...(typeof own === "string" ? [own] : []), ...Object.values(value).flatMap(linkedTypes)];
+}
+
+/**
+ * The order for a run with --approval: the change the person said yes to comes before anything new, so a yes that does not
+ * fit leaves Lefine as it was. Throws when that change cannot go first.
+ */
+function approvedFirst<T extends PlannedType>(todo: T[]): T[] {
+  const approved = todo.find((p) => p.action === "update");
+  const again = "Nothing was written. Run it again without --approval.";
+  if (!approved || approved.action !== "update") throw new Error(`No type that is in Lefine changes, so there is nothing for this approval. ${again}`);
+  const created = new Set(todo.filter((p) => p.action === "create").map((p) => p.slug));
+  const missing = [...new Set(linkedTypes(approved.config.fields))].filter((slug) => created.has(slug));
+  if (missing.length > 0) throw new Error(`${s(approved.slug)} links to ${missing.map(s).join(", ")}, which ${missing.length === 1 ? "is" : "are"} not in Lefine yet, so the approved change cannot go first. ${again}`);
+  return [approved, ...todo.filter((p) => p !== approved)];
+}
+
 const CLASS_COLOR = { safe: green, breaking: yellow, destructive: red } as const;
 
 function printPlan(plan: PlannedType[], projectName: string): void {
@@ -166,16 +188,18 @@ export async function contentPushCommand(options: ContentPushOptions, deps: Deps
       out(options.json, { project: project.id, file, plan: summary, applied: [], dryRun: true }, () => console.log(`  Dry run: ${todo.length} type${todo.length === 1 ? "" : "s"} would change. Nothing was written.`));
       return;
     }
+    const ordered = options.approval ? approvedFirst(todo) : todo;
     if (!(await confirmOrExplain(`Push ${todo.length} type${todo.length === 1 ? "" : "s"} to ${s(project.name ?? project.id)}?`, options, deps.ask))) {
       out(options.json, { project: project.id, file, plan: summary, applied: [] }, () => console.log("  Cancelled. Nothing was written."));
       return;
     }
 
     const applied: string[] = [];
-    // Types go one by one, in the file's order. The one that waited is the first that still differs in a later run.
+    // Types go one by one, in the file's order. The one that waited is the first that still differs in a later run,
+    // and there it goes before the new ones (approvedFirst).
     let approval = options.approval;
     const rerun = rerunCommand(["content", "push"], { "--config": options.config, "--dir": options.dir, "--project": options.project, "--yes": true, "--api-url": options.apiUrl, "--json": options.json });
-    for (const p of todo) {
+    for (const p of ordered) {
       if (p.action === "create") {
         await ops.callOp("content.collections.create", {
           projectId: project.id,
