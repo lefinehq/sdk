@@ -75,6 +75,7 @@ program
   .description("Sign in, pick the app, install lefine, and write lefine.ts plus a first translated page for Next or TanStack Start")
   .option("--app <id|slug>", "The app, without the question (CI)")
   .option("--create <name>", "Create a new Strings app with this name first. Asks a person first if asking is on in Lefine")
+  .option("--new", "With --create: make the app even when one has this name")
   .option("--source-locale <tag>", "With --create: the source language (default: en)")
   .option("--languages <tags>", "With --create: target languages, comma separated (e.g. de,pt-BR)")
   .option("-d, --dir <path>", "The app's directory")

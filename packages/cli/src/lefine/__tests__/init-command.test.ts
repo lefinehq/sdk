@@ -382,6 +382,7 @@ describe("lefine init --create (gap rank 5a: strings.apps.create)", () => {
   let logs: string[];
   let calls: Array<{ name: string; input: any; approval?: string }>;
   let approvalAnswers: string[];
+  let existing: unknown[];
   const fast = { sleep: async () => {}, openBrowser: () => {} };
 
   beforeEach(() => {
@@ -392,6 +393,7 @@ describe("lefine init --create (gap rank 5a: strings.apps.create)", () => {
     logs = [];
     calls = [];
     approvalAnswers = ["approved"];
+    existing = [];
     console.log = (...a: unknown[]) => void logs.push(a.join(" "));
     console.error = (...a: unknown[]) => void logs.push(a.join(" "));
     process.exit = ((code?: number) => {
@@ -408,7 +410,7 @@ describe("lefine init --create (gap rank 5a: strings.apps.create)", () => {
           if (body.approval !== APPROVAL.id) return Response.json({ ok: false, error: { code: "APPROVAL_REQUIRED", message: "ask" }, approval: APPROVAL }, { status: 428 });
           return Response.json({ ok: true, data: NEW });
         }
-        return Response.json({ ok: true, data: { items: [] } });
+        return Response.json({ ok: true, data: { items: existing } });
       }
       return new Response("{}", { status: 404 }); // the CDN: nothing live for a new app
     }) as typeof fetch;
@@ -431,7 +433,8 @@ describe("lefine init --create (gap rank 5a: strings.apps.create)", () => {
     expect(creates).toHaveLength(2); // the ask, then the approved call
     expect(creates[0]!.input).toEqual({ name: "Acme web", platform: "web", framework: "Next.js", product: "Acme web", sourceLocale: "en", targetLocales: ["de", "pt-BR"] });
     expect(creates[1]!.approval).toBe("apr_c1");
-    expect(calls.some((c) => c.name === "strings.apps.list")).toBe(false);
+    // The names are read once, before anything is made.
+    expect(calls.map((c) => c.name)).toEqual(["strings.apps.list", "strings.apps.create", "strings.apps.create"]);
     expect(readFileSync(join(dir, "lefine.ts"), "utf-8")).toContain(`project: "${NEW.id}", // Acme web`);
     expect(logs.join("\n")).toContain("approves it in Lefine");
   });
@@ -459,6 +462,27 @@ describe("lefine init --create (gap rank 5a: strings.apps.create)", () => {
     expect(JSON.parse(stdout[0]!)).toMatchObject({ ok: true, app: NEW.id, installed: true });
     expect([...stdout, ...stderr].join("\n")).not.toContain("lfn_from_device");
     expect(quiet).toEqual([true]);
+  });
+
+  it("an app with that name (any case, spaces around it) stops it before anything is made, and is named", async () => {
+    existing = [DOCS, WEB];
+    await expect(initCommand({ dir, install: false, create: "  ACME web " }, undefined, undefined, fast)).rejects.toThrow("exit:1");
+    expect(logs.join("\n")).toContain(`already has an app named Acme web (${WEB.id})`);
+    expect(logs.join("\n")).toContain(`npx lefine init --app ${WEB.id}`);
+    expect(logs.join("\n")).toContain("--new");
+    expect(calls.map((c) => c.name)).toEqual(["strings.apps.list"]);
+    expect(existsSync(join(dir, "lefine.ts"))).toBe(false);
+  });
+
+  it("--new makes a second app with the name; another name needs no flag", async () => {
+    existing = [WEB];
+    await initCommand({ dir, install: false, create: "Acme web", new: true }, undefined, undefined, fast);
+    expect(calls.filter((c) => c.name === "strings.apps.create")).toHaveLength(2); // the ask, then the approved call
+    rmSync(join(dir, "lefine.ts"));
+    calls.length = 0;
+    approvalAnswers = ["approved"];
+    await initCommand({ dir, install: false, create: "Acme web 2" }, undefined, undefined, fast);
+    expect(calls.filter((c) => c.name === "strings.apps.create")).toHaveLength(2);
   });
 
   it("declined: no file is written; --app together with --create is refused before any call", async () => {

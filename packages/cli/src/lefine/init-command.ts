@@ -30,6 +30,8 @@ export interface InitOptions extends GlobalOptions {
   install?: boolean;
   /** Create a Strings app with this name instead of picking one (strings.apps.create; asks a person first if asking is on). */
   create?: string;
+  /** With --create: make the app even when the workspace has one with this name. */
+  new?: boolean;
   /** The new app's source language, with --create (default en). */
   sourceLocale?: string;
   /** The new app's target languages, comma separated, with --create. */
@@ -75,6 +77,16 @@ async function createApp(ops: ReturnType<typeof createOpClient>, options: InitOp
     .map(canonicalLocale)
     .filter((l, i, all) => l !== sourceLocale && all.indexOf(l) === i);
   const input = { name, platform: "web", framework: FRAMEWORK_NAME[framework], product: name, sourceLocale, targetLocales };
+  if (!options.new) {
+    // The server makes another app on each call, also with the same name: a second run would leave two apps.
+    const same = (n: string) => n.trim().toLowerCase();
+    const found = itemsOf<AppSummary>(await ops.callOp("strings.apps.list", {})).find((a) => same(a.name) === same(name));
+    if (found) {
+      throw new Error(
+        `This workspace already has an app named ${safeText(found.name)} (${safeText(found.id)}). Connect this folder to it: \`npx lefine init --app ${safeText(found.id)}\`. To make a second app anyway, add \`--new\`.`,
+      );
+    }
+  }
   const created = await callWithApproval<AppSummary>(ops, "strings.apps.create", input, waitFor("A new app counts against the plan's project limit", options.json, deps));
   // The server answers with the app as stored; the list shape (keyCount) is filled for the scaffold.
   return { ...created, keyCount: created.keyCount ?? 0, targetLocales: created.targetLocales ?? targetLocales };
