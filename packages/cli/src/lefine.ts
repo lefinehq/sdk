@@ -15,6 +15,7 @@ import { contentPageCommand, contentPagesCommand, contentProjectsCommand, conten
 import { contentTypesCommand } from "./lefine/content-types.js";
 import { contentPushCommand } from "./lefine/content-push.js";
 import { initCommand } from "./lefine/init-command.js";
+import { jsonUsageErrors } from "./lefine/json-usage.js";
 import { runBridge } from "./lefine/mcp-bridge.js";
 import { MCP_ABOUT, resolveMcpOptions } from "./lefine/mcp-config.js";
 import { allowedRoots } from "./lefine/mcp-paths.js";
@@ -59,6 +60,7 @@ program
   .name("lefine")
   .description("Lefine from the terminal: sign in, then push, check, publish and pull your strings")
   .version(pkg.version);
+jsonUsageErrors(program);
 
 program
   .command("login")

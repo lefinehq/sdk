@@ -88,9 +88,10 @@ export async function lefineDoctorCommand(options: DoctorCommandOptions): Promis
       throw err;
     }
     let issues: Issue[] = [];
+    // The analyzer writes its --verbose log on stdout, which is one JSON object with --json (it lists every finding anyway).
     // No CDN read at all: a cloned project's config could name any host (security review). Lefine's server
     // compares instead; diagnose() reads only local locale files.
-    const local = await doctor.diagnose(target.rootDir, { skipSync: true, skipRemote: true, likelyText: true, verbose: options.verbose, passThreshold: threshold, onIssues: (all) => (issues = all) });
+    const local = await doctor.diagnose(target.rootDir, { skipSync: true, skipRemote: true, likelyText: true, verbose: options.verbose && !options.json, passThreshold: threshold, onIssues: (all) => (issues = all) });
 
     const keyIssues = issues.filter((i) => i.type === "string-variable" && i.severity === "info");
     const [checks, usage, gaps] = await Promise.all([serverChecks(session.ops, session.appId), keyUsage(session.ops, session.appId, usageQuery(keyIssues)), languagesWithGaps(session.ops, session.appId)]);
