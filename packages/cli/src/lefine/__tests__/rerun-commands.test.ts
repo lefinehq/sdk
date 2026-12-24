@@ -21,6 +21,8 @@ const ASKS = new Set(["strings.apps.create", "strings.releases.publish", "conten
 let approvals: Map<string, { call: string; status: "pending" | "approved" | "used" }>;
 /** The actions that ran with a person's yes. */
 let done: string[];
+/** Every request the server got. */
+let requests: string[];
 const PROJECT = { id: "prj_1", slug: "blog", name: "Blog", sourceLocale: "en", targetLocales: ["de"], collectionCount: 2, entryCount: 1 };
 /** Two content types whose names the file changes. */
 let types: Record<string, string>;
@@ -68,12 +70,14 @@ beforeEach(() => {
   apps = [];
   approvals = new Map();
   done = [];
+  requests = [];
   types = { post: "Old post", author: "Old author" };
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     async fetch(req) {
       const { pathname } = new URL(req.url);
+      requests.push(pathname);
       const asked = approvals.get(pathname.split("/v1/approvals/")[1] ?? "");
       if (asked) return Response.json({ ok: true, data: { status: asked.status } });
       const name = pathname.split("/v1/ops/")[1];
@@ -108,6 +112,9 @@ const env = () => ({ HOME: join(root, "home"), USERPROFILE: join(root, "home"), 
 const start = (command: string) => Bun.spawn(["/bin/sh", "-c", command], { cwd: folder, stdin: "ignore", stdout: "pipe", stderr: "pipe", env: env() });
 async function sh(command: string) {
   const proc = start(command);
+  // A command that waits for a person here is a fault: it ends with no exit code instead of holding the test.
+  const late = setTimeout(() => proc.kill("SIGKILL"), 4000);
+  void proc.exited.then(() => clearTimeout(late));
   const [out, err, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   expect(out + err).not.toContain(TOKEN);
   return { out, err, code };
@@ -248,4 +255,37 @@ describe("a wait that ends early: the command it printed does the same thing onc
     expect(types).toEqual({ post: "New post", author: "New author" });
     expect(done).toEqual(["content.collections.update", "content.collections.update"]);
   }, 30_000);
+});
+
+describe("--approval with an id that cannot be one", () => {
+  const commands = [
+    "strings publish --project app_0123456789abcdef0123456789abcdef --yes",
+    "strings unused --project app_0123456789abcdef0123456789abcdef --delete --yes",
+    "strings keys delete nav.home --yes",
+    "strings languages add de",
+    "strings languages remove de --yes",
+    "init --create Shop --no-install",
+    "content publish ent_hello --yes",
+    "content push --yes",
+    "run strings.releases.publish",
+    "ci trust add acme/web",
+  ];
+  for (const command of commands)
+    it(`${command}: refused before any call`, async () => {
+      apps = [APP];
+      for (const id of ['""', '" "', "apr_1", `apr_${"A".repeat(32)}`, `"apr_${"a".repeat(32)} "`]) {
+        const plain = await sh(`npx lefine ${command} --approval ${id}`);
+        expect([plain.code, plain.out]).toEqual([1, ""]);
+        expect(plain.err).toContain("--approval needs the id of an approval");
+      }
+      const json = await sh(`npx lefine ${command} --json --approval=`);
+      expect(json.code).toBe(1);
+      expect(JSON.parse(json.out)).toMatchObject({ ok: false, code: "ERROR" });
+      expect(requests).toEqual([]);
+    }, 30_000);
+
+  it("every command with --approval is in the list above", () => {
+    const source = readFileSync(CLI, "utf-8");
+    expect(source.match(/"--approval <id>"/g)).toHaveLength(commands.length);
+  });
 });

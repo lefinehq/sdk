@@ -9,6 +9,7 @@ import { readFileSync } from "node:fs";
 import { loginCommand, logoutCommand, whoamiCommand } from "./lefine/auth-commands.js";
 import { resolveLefineAuth } from "./lefine/credentials.js";
 import { actionsCommand, runCommand } from "./lefine/actions-commands.js";
+import { checkApprovalOption } from "./lefine/approval-option.js";
 import { importCommand } from "./lefine/import-command.js";
 import { ciTrustAddCommand, ciTrustListCommand, ciTrustRemoveCommand } from "./lefine/ci-commands.js";
 import { contentPageCommand, contentPagesCommand, contentProjectsCommand, contentPublishCommand } from "./lefine/content-manage.js";
@@ -61,6 +62,7 @@ program
   .description("Lefine from the terminal: sign in, then push, check, publish and pull your strings")
   .version(pkg.version);
 jsonUsageErrors(program);
+checkApprovalOption(program);
 
 program
   .command("login")

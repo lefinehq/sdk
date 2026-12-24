@@ -181,6 +181,9 @@ export interface OpClient {
   apiUrl?: string;
 }
 
+/** The shape of an approval's id. */
+export const APPROVAL_ID = /^apr_[0-9a-f]{32}$/;
+
 /**
  * The approval page to open in a browser, or null to only print it: a well-formed link (/approvals/apr_ and 32 hex,
  * the id the server gave) on the same host as the API the CLI talks to. The dashboard and the API share a host
@@ -193,7 +196,7 @@ export function approvalUrlToOpen(link: ApprovalLink, apiUrl: string | undefined
     const api = new URL(apiUrl);
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
     if (url.hostname !== api.hostname) return null;
-    if (!/^apr_[0-9a-f]{32}$/.test(link.id) || url.pathname !== `/approvals/${link.id}`) return null;
+    if (!APPROVAL_ID.test(link.id) || url.pathname !== `/approvals/${link.id}`) return null;
     return url.href;
   } catch {
     return null;
