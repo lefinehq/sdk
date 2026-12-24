@@ -359,7 +359,13 @@ mcp.action(async (flags: { readOnly?: boolean; readonly?: boolean; toolsets?: st
     process.stderr.write(`lefine mcp: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(2);
   }
-  const found = resolveLefineAuth({});
+  let found: ReturnType<typeof resolveLefineAuth>;
+  try {
+    found = resolveLefineAuth({});
+  } catch (err) {
+    process.stderr.write(`lefine mcp: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
   // Run by hand, the server waits for an app on stdin and looks stuck: say what it is, on stderr (stdout is MCP only).
   if (process.stdin.isTTY) process.stderr.write(`${MCP_HINT}\n`);
   if (!found) process.stderr.write("lefine mcp: not signed in. Run `npx @lefine/mcp setup` or set LEFINE_TOKEN.\n");

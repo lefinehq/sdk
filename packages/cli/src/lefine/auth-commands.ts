@@ -5,7 +5,7 @@
 
 import { execFile } from "node:child_process";
 import { bold, cyan, dim, green, red } from "../utils/colors.js";
-import { safeJson, safeText } from "./safe-text.js";
+import { hideKeys, safeJson, safeText } from "./safe-text.js";
 import {
   LefineError,
   explainError,
@@ -15,6 +15,7 @@ import {
   type DeviceToken,
 } from "./client.js";
 import {
+  cleanKey,
   clearCredentials,
   credentialsPath,
   profilePath,
@@ -34,7 +35,7 @@ export interface GlobalOptions {
 /** Print an error the way every lefine command does, then exit 1. */
 export function fail(err: unknown, json?: boolean): never {
   const lefine = err instanceof LefineError ? err : null;
-  const message = safeText(lefine ? explainError(lefine) : err instanceof Error ? err.message : String(err));
+  const message = safeText(hideKeys(lefine ? explainError(lefine) : err instanceof Error ? err.message : String(err)));
   if (json) console.log(safeJson({ ok: false, code: lefine?.code ?? "ERROR", error: message }));
   else console.error(red(`  ${message}`));
   process.exit(1);
@@ -109,9 +110,10 @@ export async function loginCommand(options: LoginOptions, deps: LoginDeps = {}):
   try {
     if (options.token) {
       // Pasted key: ask the server who it belongs to before storing it.
-      const me = await getMe(apiUrl, options.token);
+      const token = cleanKey(options.token, "The key in --token");
+      const me = await getMe(apiUrl, token);
       saveCredentials({
-        token: options.token,
+        token,
         apiUrl,
         workspace: { id: me.workspace.id, slug: me.workspace.slug, name: me.workspace.name },
         scopes: me.scopes,

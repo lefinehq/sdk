@@ -11,7 +11,7 @@
 import { readFileSync } from "node:fs";
 import { bold, cyan, dim, yellow } from "../utils/colors.js";
 import { fail, openInBrowser, out, type GlobalOptions } from "./auth-commands.js";
-import { callWithApproval, createOpClient, LefineError } from "./client.js";
+import { callWithApproval, createOpClient, LefineError, networkError } from "./client.js";
 import { resolveLefineAuth } from "./credentials.js";
 import { safeJson, safeText as s } from "./safe-text.js";
 
@@ -57,7 +57,7 @@ export async function findActions(
       body: JSON.stringify(body),
     });
   } catch (err) {
-    throw new LefineError("NETWORK", err instanceof Error ? err.message : String(err));
+    throw networkError(err, auth.token);
   }
   if (res.status === 401) throw new LefineError("UNAUTHORIZED", "invalid key");
   const text = await res.text();

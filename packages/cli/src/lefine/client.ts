@@ -5,7 +5,7 @@
  */
 
 import type { LefineWorkspace } from "./credentials.js";
-import { safeText } from "./safe-text.js";
+import { hideKeys, safeText } from "./safe-text.js";
 
 export type OpErrorCode =
   | "UNAUTHORIZED"
@@ -103,6 +103,10 @@ export interface MeResponse {
   apps: string[] | null;
 }
 
+/** A request that got no answer. Its text never holds what was sent as a key. */
+export const networkError = (err: unknown, ...keys: Array<string | undefined>): LefineError =>
+  new LefineError("NETWORK", hideKeys(err instanceof Error ? err.message : String(err), ...keys));
+
 async function post(url: string, body: unknown, bearer?: string): Promise<Response> {
   try {
     return await fetch(url, {
@@ -115,7 +119,7 @@ async function post(url: string, body: unknown, bearer?: string): Promise<Respon
       body: JSON.stringify(body),
     });
   } catch (err) {
-    throw new LefineError("NETWORK", err instanceof Error ? err.message : String(err));
+    throw networkError(err, bearer);
   }
 }
 
@@ -155,7 +159,7 @@ export async function getMe(apiUrl: string, bearer: string): Promise<MeResponse>
   try {
     res = await fetch(`${apiUrl}/v1/me`, { headers: { Authorization: `Bearer ${bearer}`, Accept: "application/json" } });
   } catch (err) {
-    throw new LefineError("NETWORK", err instanceof Error ? err.message : String(err));
+    throw networkError(err, bearer);
   }
   if (res.status === 401) throw new LefineError("UNAUTHORIZED", "invalid key");
   if (!res.ok) throw new LefineError("INTERNAL", `/v1/me failed (HTTP ${res.status})`);
@@ -210,7 +214,7 @@ export function createOpClient(apiUrl: string, bearer: string): OpClient {
       try {
         res = await fetch(`${apiUrl}/v1/approvals/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${bearer}`, Accept: "application/json" } });
       } catch (err) {
-        throw new LefineError("NETWORK", err instanceof Error ? err.message : String(err));
+        throw networkError(err, bearer);
       }
       const body = await readJson(res);
       if (res.status === 401) throw new LefineError("UNAUTHORIZED", "invalid key");
