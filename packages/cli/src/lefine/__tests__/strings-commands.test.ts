@@ -413,9 +413,8 @@ describe("lefine strings publish", () => {
     expect(publishes.every((c) => c.body.confirm === undefined)).toBe(true);
     expect(publishes[0]!.body.approval).toBeUndefined();
     expect(publishes[1]!.body.approval).toBe("apr_1");
-    // The same call both times: one request id, so the approval (bound to the exact input) holds.
-    expect(publishes[1]!.body.input).toEqual(publishes[0]!.body.input);
-    expect(publishes[0]!.body.input.appId).toBe("app_web1");
+    // Nothing random in the input: an approval is bound to it, and a later run must be able to send the same one.
+    expect(publishes.map((c) => c.body.input)).toEqual([{ appId: "app_web1" }, { appId: "app_web1" }]);
     expect(calls.filter((c) => c.name === "approval:apr_1")).toHaveLength(3);
     expect(logs.join("\n")).toContain("Verified on the CDN");
   });

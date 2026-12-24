@@ -96,7 +96,7 @@ lefine strings missing
 ```sh
 lefine strings publish
 ```
-Publishes and waits until every locale is read back from the CDN. It goes live at once, unless you turned asking on in Lefine (Settings › API keys): then the CLI opens the approval page and waits for a yes. `--yes` only skips the question in the terminal. After a publish it names the languages that still miss texts ("Not live yet"); that does not change the exit code.
+Publishes and waits until every locale is read back from the CDN. It goes live at once, unless you turned asking on in Lefine (Settings › API keys): then the CLI opens the approval page and waits for a yes. `--yes` only skips the question in the terminal. Before it waits, it prints the command for later: the same one with `--approval <id>`. Run that if the wait was stopped; it publishes once. After a publish it names the languages that still miss texts ("Not live yet"); that does not change the exit code.
 
 ```sh
 lefine strings keys list

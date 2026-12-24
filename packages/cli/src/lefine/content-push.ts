@@ -18,6 +18,7 @@ import { callWithApproval, createOpClient, LefineError, type OpClient } from "./
 import type { ContentOptions } from "./content-manage.js";
 import { failContent, pickContentProject } from "./content-types.js";
 import { resolveLefineAuth } from "./credentials.js";
+import { rerunCommand } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
 import { confirmOrExplain, type Ask } from "./strings-commands.js";
 
@@ -28,6 +29,8 @@ export interface ContentPushOptions extends ContentOptions {
   config?: string;
   dir?: string;
   dryRun?: boolean;
+  /** The id of a type change a person already approved: for the first type that still changes. */
+  approval?: string;
 }
 
 interface TypeConfig {
@@ -169,6 +172,9 @@ export async function contentPushCommand(options: ContentPushOptions, deps: Deps
     }
 
     const applied: string[] = [];
+    // Types go one by one, in the file's order. The one that waited is the first that still differs in a later run.
+    let approval = options.approval;
+    const rerun = rerunCommand(["content", "push"], { "--config": options.config, "--dir": options.dir, "--project": options.project, "--yes": true, "--api-url": options.apiUrl, "--json": options.json });
     for (const p of todo) {
       if (p.action === "create") {
         await ops.callOp("content.collections.create", {
@@ -194,6 +200,8 @@ export async function contentPushCommand(options: ContentPushOptions, deps: Deps
           },
           {
             why: `Changing ${s(p.slug)} changes what pages hold`,
+            rerun,
+            ...(approval ? { approval } : {}),
             openBrowser: deps.openBrowser ?? openInBrowser,
             say: (line: string) => (options.json ? console.error(line) : console.log(line)),
             ...(deps.sleep ? { sleep: deps.sleep } : {}),
@@ -201,6 +209,7 @@ export async function contentPushCommand(options: ContentPushOptions, deps: Deps
             ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
           },
         );
+        approval = undefined;
       }
       applied.push(p.slug);
       if (!options.json) console.log(`  ${green("✓")} ${s(p.slug)} ${p.action === "create" ? "created" : "updated"}`);

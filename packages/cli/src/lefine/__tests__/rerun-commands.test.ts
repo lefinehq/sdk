@@ -17,6 +17,44 @@ let root: string;
 let folder: string;
 let server: ReturnType<typeof Bun.serve>;
 let apps: Array<typeof APP>;
+const ASKS = new Set(["strings.apps.create", "strings.releases.publish", "content.entries.publish", "content.collections.update"]);
+let approvals: Map<string, { call: string; status: "pending" | "approved" | "used" }>;
+/** The actions that ran with a person's yes. */
+let done: string[];
+const PROJECT = { id: "prj_1", slug: "blog", name: "Blog", sourceLocale: "en", targetLocales: ["de"], collectionCount: 2, entryCount: 1 };
+/** Two content types whose names the file changes. */
+let types: Record<string, string>;
+
+function answer(name: string, input: any): unknown {
+  const live = done.includes("strings.releases.publish");
+  switch (name) {
+    case "strings.apps.list":
+      return { items: apps };
+    case "strings.apps.create":
+      apps = [APP];
+      return APP;
+    case "strings.releases.preview":
+      return { appId: APP.id, cdnEnabled: true, liveVersion: live ? "v2" : "v1", locales: [{ locale: "en", willServe: 2, draftsExcluded: 0, added: live ? 0 : 1, edited: 0, removed: 0 }], keysAdded: 0, keysChanged: 0, keysRemoved: 0, blocker: live ? "Nothing to publish: every language is already live." : null };
+    case "strings.releases.publish":
+      return { run: { id: "run_1", status: "succeeded", steps: [], counts: { source: 2, pushed: 2, live: 2 }, tally: { created: 0, updated: 0, skipped: 0, dropped: 0 } }, replayed: false };
+    case "content.projects.list":
+      return { items: [PROJECT] };
+    case "content.entries.get":
+      return { id: "ent_hello", collectionId: "col_post", slug: "hello", title: "Hello", headVersionNo: 3, updatedAt: "x", locales: [], data: {} };
+    case "content.entries.publish":
+      return { id: "ent_hello", headVersionNo: 3, locales: [] };
+    case "content.collections.list":
+      return { items: Object.keys(types).map((slug) => ({ id: `col_${slug}`, slug, kind: "collection" })) };
+    case "content.collections.get":
+      return { labels: { singular: types[input.collectionId.slice(4)], plural: "Many" }, schemaVersion: 1, useAsTitle: null };
+    case "content.collections.previewChange":
+      return { class: "safe", changes: [] };
+    case "content.collections.update":
+      types[input.collectionId.slice(4)] = input.labels.singular;
+      return {};
+  }
+  return null;
+}
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "lefine-rerun-"));
@@ -28,13 +66,36 @@ beforeEach(() => {
   writeFileSync(join(root, "bin", "npx"), `#!/bin/sh\n[ "$1" = lefine ] || exit 9\nshift\nexec "${process.execPath}" --no-env-file "${CLI}" "$@"\n`);
   chmodSync(join(root, "bin", "npx"), 0o755);
   apps = [];
+  approvals = new Map();
+  done = [];
+  types = { post: "Old post", author: "Old author" };
   server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
-    fetch(req) {
-      const name = new URL(req.url).pathname.split("/v1/ops/")[1];
-      if (name === "strings.apps.list") return Response.json({ ok: true, data: { items: apps } });
-      return new Response("{}", { status: 404 });
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      const asked = approvals.get(pathname.split("/v1/approvals/")[1] ?? "");
+      if (asked) return Response.json({ ok: true, data: { status: asked.status } });
+      const name = pathname.split("/v1/ops/")[1];
+      if (!name) return new Response("{}", { status: 404 });
+      const { input, approval } = (await req.json()) as { input: any; approval?: string };
+      const refuse = (code: string, message: string, link?: object) => Response.json({ ok: false, error: { code, message }, ...(link ? { approval: link } : {}) }, { status: 409 });
+      if (ASKS.has(name)) {
+        const call = JSON.stringify([name, input]);
+        if (!approval) {
+          const id = `apr_${String(approvals.size + 1).padStart(32, "0")}`;
+          approvals.set(id, { call, status: "pending" });
+          return refuse("APPROVAL_REQUIRED", "A person must approve this", { id, url: `http://127.0.0.1:${server.port}/approvals/${id}`, expiresAt: "2030-01-01T00:00:00.000Z" });
+        }
+        const found = approvals.get(approval);
+        if (found?.call !== call) return refuse("APPROVAL_REFUSED", `There is no approval "${approval}" for this exact action and input from this key.`);
+        if (found.status === "pending") return refuse("APPROVAL_PENDING", "Nobody has approved it yet", { id: approval, url: `http://127.0.0.1:${server.port}/approvals/${approval}`, expiresAt: "2030-01-01T00:00:00.000Z" });
+        if (found.status !== "approved") return refuse("APPROVAL_REFUSED", "That approval was used already; one approval runs one call.");
+        found.status = "used";
+        done.push(name);
+      }
+      const data = answer(name, input);
+      return data ? Response.json({ ok: true, data }) : refuse("NOT_FOUND", name);
     },
   });
 });
@@ -82,4 +143,109 @@ describe("init --create when the workspace has an app with that name", () => {
     const first = await sh(`cd "it's my shop" && npx lefine init --create "My app" --no-install`);
     expect(printed(first.err)).toBe(`npx lefine init --app ${APP.id} --no-install`);
   });
+});
+
+/** Runs a command that asks a person, kills it while it waits, and returns the command it printed for later. */
+async function killedWhileWaiting(command: string): Promise<{ id: string; rerun: string; out: string }> {
+  const proc = start(command);
+  const out = new Response(proc.stdout).text();
+  let said = "";
+  // With --json the waiting lines are on stderr, so that is what is read here.
+  const reader = proc.stderr.getReader();
+  const words = new TextDecoder();
+  const printed = () => /^\s*(npx lefine .* --approval (apr_\d+))\s*$/m.exec(said);
+  const late = setTimeout(() => proc.kill("SIGKILL"), 5000);
+  while (!printed()) {
+    const { value, done: end } = await reader.read();
+    if (end) break;
+    said += words.decode(value);
+  }
+  clearTimeout(late);
+  proc.kill("SIGKILL");
+  await proc.exited;
+  const found = printed();
+  if (!found) throw new Error(`No command for later while it waits. It said:\n${said}`);
+  return { id: found[2]!, rerun: found[1]!, out: await out };
+}
+const approve = (id: string) => void (approvals.get(id)!.status = "approved");
+
+describe("a wait that ends early: the command it printed does the same thing once", () => {
+  it("strings publish", async () => {
+    apps = [APP];
+    const first = await killedWhileWaiting(`npx lefine strings publish --project ${APP.id} -d "it's my shop" --yes --json`);
+    expect(first.out).toBe("");
+    expect(done).toEqual([]);
+
+    // Before the yes: nothing is published, and the same command is named again.
+    const early = await sh(first.rerun);
+    expect(early.code).toBe(1);
+    expect(JSON.parse(early.out)).toMatchObject({ ok: false, code: "APPROVAL_PENDING" });
+    expect(JSON.parse(early.out).error).toContain(first.rerun);
+
+    approve(first.id);
+    const second = await sh(first.rerun);
+    expect([second.code, second.err]).toEqual([0, ""]);
+    expect(JSON.parse(second.out)).toMatchObject({ ok: true, published: true, verified: true });
+    const third = await sh(first.rerun);
+    expect(JSON.parse(third.out)).toMatchObject({ ok: true, published: false });
+    expect(done).toEqual(["strings.releases.publish"]);
+    expect(approvals.size).toBe(1);
+  }, 30_000);
+
+  it("without --json the command is there too, and has no --json", async () => {
+    apps = [APP];
+    const proc = start(`npx lefine strings publish --project ${APP.id} --yes`);
+    let said = "";
+    const words = new TextDecoder();
+    const reader = proc.stdout.getReader();
+    const late = setTimeout(() => proc.kill("SIGKILL"), 5000);
+    while (!said.includes("Waiting for the answer")) {
+      const { value, done: end } = await reader.read();
+      if (end) break;
+      said += words.decode(value);
+    }
+    clearTimeout(late);
+    proc.kill("SIGKILL");
+    await proc.exited;
+    expect(said).toContain(`npx lefine strings publish --project ${APP.id} --yes --approval apr_`);
+    expect(said).not.toContain("--json");
+  }, 30_000);
+
+  it("init --create", async () => {
+    const first = await killedWhileWaiting(`npx lefine init --create "Ali's shop" --languages "tr, de" -d "it's my shop" --no-install --json`);
+    approve(first.id);
+    const second = await sh(first.rerun);
+    expect([second.code, second.err]).toEqual([0, ""]);
+    expect(JSON.parse(second.out)).toMatchObject({ ok: true, app: APP.id });
+    expect(existsSync(join(folder, "it's my shop", "lefine.ts"))).toBe(true);
+    expect(done).toEqual(["strings.apps.create"]);
+    // A run of it once more makes no second app.
+    expect((await sh(first.rerun)).code).toBe(1);
+    expect(done).toEqual(["strings.apps.create"]);
+  }, 30_000);
+
+  it("content publish", async () => {
+    const first = await killedWhileWaiting("npx lefine content publish ent_hello --yes --json");
+    approve(first.id);
+    const second = await sh(first.rerun);
+    expect([second.code, second.err]).toEqual([0, ""]);
+    expect(JSON.parse(second.out)).toMatchObject({ ok: true, published: true });
+    expect(done).toEqual(["content.entries.publish"]);
+  }, 30_000);
+
+  it("content push: the approval goes to the type that waited, and the next type asks for its own", async () => {
+    const label = (slug: string) => ({ slug, labels: { singular: `New ${slug}`, plural: "Many" }, fields: [{ name: "title", type: "text" }] });
+    writeFileSync(join(folder, "types.json"), JSON.stringify({ types: [label("post"), label("author")] }));
+    const first = await killedWhileWaiting("npx lefine content push -c types.json --yes --json");
+    approve(first.id);
+    const second = await killedWhileWaiting(first.rerun);
+    expect(types).toEqual({ post: "New post", author: "Old author" });
+    expect(second.id).not.toBe(first.id);
+    approve(second.id);
+    const third = await sh(second.rerun);
+    expect([third.code, third.err]).toEqual([0, ""]);
+    expect(JSON.parse(third.out)).toMatchObject({ ok: true, applied: ["author"] });
+    expect(types).toEqual({ post: "New post", author: "New author" });
+    expect(done).toEqual(["content.collections.update", "content.collections.update"]);
+  }, 30_000);
 });

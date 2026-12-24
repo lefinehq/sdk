@@ -13,6 +13,7 @@ import { bold, cyan, dim, yellow } from "../utils/colors.js";
 import { fail, openInBrowser, out, type GlobalOptions } from "./auth-commands.js";
 import { callWithApproval, createOpClient, LefineError, networkError } from "./client.js";
 import { resolveLefineAuth } from "./credentials.js";
+import { rerunCommand } from "./rerun.js";
 import { safeJson, safeText as s } from "./safe-text.js";
 
 /** The MCP era the CLI speaks for one stateless request (no initialize needed). */
@@ -149,20 +150,17 @@ export async function runCommand(action: string, options: RunOptions, deps: Appr
     const input = readInput(options.input, deps.readStdin);
     const auth = authOrFail(options);
     const ops = createOpClient(auth.apiUrl, auth.token);
-    const data = await (options.approval
-      ? ops.callOp<unknown>(action, input, { approval: options.approval })
-      : callWithApproval<unknown>(ops, action, input, {
-          why: "This action asks first",
-          openBrowser: deps.openBrowser ?? openInBrowser,
-          say: (line: string) => (options.json ? console.error(line) : console.log(line)),
-          ...(deps.sleep ? { sleep: deps.sleep } : {}),
-          ...(deps.now ? { now: deps.now } : {}),
-          ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
-        })
-    ).catch((err: unknown) => {
-      if (err instanceof LefineError && err.code === "APPROVAL_PENDING" && err.approval) {
-        throw new Error(`Once a person approves ${err.approval.url} , run it again with --approval ${err.approval.id} (same --input).`);
-      }
+    const data = await callWithApproval<unknown>(ops, action, input, {
+      why: "This action asks first",
+      openBrowser: deps.openBrowser ?? openInBrowser,
+      say: (line: string) => (options.json ? console.error(line) : console.log(line)),
+      // `--input -` stays as it is: what came on stdin is not repeated on the screen.
+      rerun: rerunCommand(["run", action], { "--input": options.input, "--api-url": options.apiUrl, "--json": options.json }),
+      ...(options.approval ? { approval: options.approval } : {}),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+      ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
+    }).catch((err: unknown) => {
       // Not Strings' "check the app name" hint: here a name is an action, or the thing the input points at.
       if (err instanceof LefineError && err.code === "NOT_FOUND") throw new Error(`Not found: ${s(err.message).replace(/[.\s]+$/, "")}. See what you can run with \`lefine actions <words>\`.`);
       throw err;

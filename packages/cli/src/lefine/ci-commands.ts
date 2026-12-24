@@ -8,8 +8,9 @@ import { execFile } from "node:child_process";
 import { bold, cyan, dim, green } from "../utils/colors.js";
 import { fail, out } from "./auth-commands.js";
 import { callWithApproval } from "./client.js";
+import { rerunCommand } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
-import { type Approvals, pendingHint, waitFor } from "./strings-manage.js";
+import { type Approvals, sameApp, waitFor } from "./strings-manage.js";
 import { openSession, resolveTarget, type StringsOptions } from "./strings-commands.js";
 
 interface Trust {
@@ -102,10 +103,7 @@ export async function ciTrustAddCommand(repository: string, options: TrustAddOpt
     const { ops, appId } = await openSession(options, await resolveTarget(options));
     const repositoryId = await repositoryIdOf(repository, options.repositoryId, deps);
     const input = { appId, repository, repositoryId, level, ...(ref ? { ref } : {}), ...(options.environment ? { environment: options.environment } : {}) };
-    const trust = await (options.approval
-      ? ops.callOp<Trust>("strings.ci.trusts.add", input, { approval: options.approval })
-      : callWithApproval<Trust>(ops, "strings.ci.trusts.add", input, waitFor("A trusted repository can sign in to this app", options.json, deps))
-    ).catch((err: unknown) => pendingHint(err, `lefine ci trust add ${repository} --repository-id ${repositoryId}${ref ? ` --ref ${ref}` : ""}${options.environment ? ` --environment ${options.environment}` : ""} --level ${level}`));
+    const trust = await callWithApproval<Trust>(ops, "strings.ci.trusts.add", input, waitFor("A trusted repository can sign in to this app", options.json, deps, rerunCommand(["ci", "trust", "add", repository], { "--repository-id": String(repositoryId), "--ref": ref, "--environment": options.environment, "--level": level, ...sameApp(options) }), options.approval));
     out(options.json, trust, () => {
       console.log(`\n  ${green("✓")} ${s(trust.repository)} can sign in to ${s(appId)} from GitHub Actions${trust.ref ? ` on ${s(trust.ref)}` : ""}. Keys last 15 minutes.`);
       console.log(dim("\n  In the workflow:\n"));

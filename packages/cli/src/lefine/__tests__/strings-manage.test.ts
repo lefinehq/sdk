@@ -153,7 +153,7 @@ describe("lefine strings languages add", () => {
     approvalAnswers = [];
     let t = 0;
     await expect(languagesAddCommand("de", opts(), { ...fast, now: () => (t += 60_000), approvalWaitMs: 100_000 })).rejects.toThrow("exit:1");
-    expect(text()).toContain("run lefine strings languages add de --approval apr_9");
+    expect(text()).toMatch(/run npx lefine strings languages add de .*--approval apr_9$/);
   });
 });
 
@@ -186,7 +186,7 @@ describe("lefine strings languages remove", () => {
     approvalAnswers = [];
     let t = 0;
     await expect(languagesRemoveCommand("tr", { ...opts(), yes: true }, { ...fast, now: () => (t += 60_000), approvalWaitMs: 100_000 })).rejects.toThrow("exit:1");
-    expect(text()).toContain("run lefine strings languages remove tr --yes --approval apr_9");
+    expect(text()).toMatch(/run npx lefine strings languages remove tr --yes .*--approval apr_9$/);
   });
 });
 

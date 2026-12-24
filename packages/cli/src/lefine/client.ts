@@ -5,6 +5,7 @@
  */
 
 import type { LefineWorkspace } from "./credentials.js";
+import { shellWord } from "./rerun.js";
 import { hideKeys, safeText } from "./safe-text.js";
 
 export type OpErrorCode =
@@ -34,6 +35,8 @@ export class LefineError extends Error {
     readonly code: OpErrorCode,
     message: string,
     readonly approval?: ApprovalLink,
+    /** The command that does this once a person approved it. */
+    readonly rerun?: string,
   ) {
     super(message);
     this.name = "LefineError";
@@ -62,6 +65,7 @@ export function explainError(err: LefineError): string {
       return "This action needs your confirmation. Run it again with --yes.";
     case "APPROVAL_REQUIRED":
     case "APPROVAL_PENDING":
+      if (err.approval && err.rerun) return `Once a person approves ${err.approval.url} , run ${err.rerun}`;
       return `A person must approve this in Lefine first${err.approval ? `: ${err.approval.url}` : ""}. Approve it there, then run the command again.`;
     case "APPROVAL_REFUSED":
       return `Nothing was published: ${err.message}`;
@@ -235,14 +239,28 @@ export interface ApprovalWaitDeps {
   say?: (line: string) => void;
   /** Why it asks, first words of the line: default "This goes live" (a publish). */
   why?: string;
+  /** The command that sends this same input again (rerunCommand), without --approval. */
+  rerun?: string;
+  /** --approval: a person answered an earlier run, so nothing waits here. */
+  approval?: string;
 }
 
 /**
  * Runs an action; when it asks first, a person approves it in Lefine (#55). The CLI opens the approval page, waits
  * while the person answers, then sends the same call again with the approval id. Nothing here can approve: a
  * decline, an expiry or a change since the person looked stops it, and so does nobody answering in time (CI).
+ *
+ * The yes outlives this process: the command that uses it is printed before the wait, because a wait that is killed says
+ * nothing. The server ties an approval to the exact input, so that command must send the same one.
  */
 export async function callWithApproval<T>(ops: OpClient, name: string, input: unknown, deps: ApprovalWaitDeps = {}): Promise<T> {
+  const later = (id: string) => (deps.rerun ? `${deps.rerun} --approval ${shellWord(safeText(id))}` : undefined);
+  if (deps.approval) {
+    return ops.callOp<T>(name, input, { approval: deps.approval }).catch((err: unknown) => {
+      if (err instanceof LefineError && err.code === "APPROVAL_PENDING" && err.approval) throw new LefineError(err.code, err.message, err.approval, later(err.approval.id));
+      throw err;
+    });
+  }
   try {
     return await ops.callOp<T>(name, input);
   } catch (err) {
@@ -257,6 +275,11 @@ export async function callWithApproval<T>(ops: OpClient, name: string, input: un
     // Opened only when it is an approval page of the server this CLI talks to; printed in every case.
     const open = approvalUrlToOpen(link, ops.apiUrl);
     if (open) deps.openBrowser?.(open);
+    const command = later(link.id);
+    if (command) {
+      say("  If this stops before the answer, the yes still counts. Then run:");
+      say(`    ${command}`);
+    }
     say(`  Waiting for the answer... (Ctrl+C stops waiting; nothing is ${deps.why ? "done" : "published"} without the yes)`);
     const deadline = now() + (deps.waitMs ?? 15 * 60_000);
     for (;;) {
@@ -266,7 +289,7 @@ export async function callWithApproval<T>(ops: OpClient, name: string, input: un
       if (state !== "pending") {
         throw new LefineError("APPROVAL_REFUSED", state === "declined" ? "it was declined in Lefine." : state === "expired" ? "nobody answered in time." : `the approval is ${state}.`, link);
       }
-      if (now() >= deadline) throw new LefineError("APPROVAL_PENDING", `nobody approved it in time; it still waits at ${link.url}`, link);
+      if (now() >= deadline) throw new LefineError("APPROVAL_PENDING", `nobody approved it in time; it still waits at ${link.url}`, link, command);
     }
     return ops.callOp<T>(name, input, { approval: link.id });
   }

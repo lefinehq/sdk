@@ -23,6 +23,11 @@ let approved = false;
 let apps: Array<typeof APP> = [];
 let pushed = false;
 let live = false;
+/** A translation that is its source text's own word: a release that changes no file. */
+let ownWord = false;
+/** The person turned asking on in Lefine: a publish waits for the yes, for exactly this input. */
+let asking = false;
+let approval: { id: string; input: string; status: "pending" | "approved" | "used" } | null = null;
 const calls: string[] = [];
 const unauthorized: string[] = [];
 
@@ -45,9 +50,10 @@ function answer(name: string): unknown {
       pushed = true;
       return { run: run("run_import"), replayed: false };
     case "strings.releases.preview":
-      return { appId: APP.id, cdnEnabled: true, liveVersion: live ? "v1" : null, locales: change(waiting ? 2 : 0), keysAdded: 0, keysChanged: 0, keysRemoved: 0, blocker: waiting ? null : "Nothing to publish: every language is already live.", incomplete: [GAP] };
+      return { appId: APP.id, cdnEnabled: true, liveVersion: live ? "v1" : null, locales: change(waiting ? 2 : 0), keysAdded: 0, keysChanged: 0, keysRemoved: 0, blocker: waiting || ownWord ? null : "Nothing to publish: every language is already live.", ...(waiting || ownWord ? { digest: "d".repeat(64) } : {}), incomplete: [GAP] };
     case "strings.releases.publish":
       live = true;
+      ownWord = false;
       return { run: run("run_publish"), replayed: false, incomplete: [GAP] };
     case "strings.delivery.checks":
       return { version: "v1", checks: [{ locale: "en", version: "v1", expectedKeys: 2, servedKeys: 2, status: "ok" }] };
@@ -81,9 +87,20 @@ beforeAll(() => {
         if (!approved) return Response.json({ error: "authorization_pending" }, { status: 400 });
         return Response.json({ access_token: TOKEN, token_type: "bearer", workspace: { id: "ws_1", slug: "acme", name: "Acme" }, scopes: ["strings:read", "strings:write", "strings:publish"] });
       }
+      if (approval && pathname === `/v1/approvals/${approval.id}`) return Response.json({ ok: true, data: { status: approval.status } });
       const name = pathname.split("/v1/ops/")[1];
       if (!name) return new Response("{}", { status: 404 }); // the CDN: nothing is read there
       if (req.headers.get("authorization") !== `Bearer ${TOKEN}`) unauthorized.push(name);
+      if (asking && name === "strings.releases.publish") {
+        const body = (await req.json()) as { input: object; approval?: string };
+        const input = JSON.stringify(body.input);
+        if (!body.approval) {
+          approval = { id: `apr_${"a".repeat(32)}`, input, status: "pending" };
+          return Response.json({ ok: false, error: { code: "APPROVAL_REQUIRED", message: "ask" }, approval: { id: approval.id, url: `${origin}/approvals/${approval.id}`, expiresAt: "2030-01-01T00:00:00.000Z" } }, { status: 428 });
+        }
+        if (body.approval !== approval?.id || approval.input !== input || approval.status !== "approved") return Response.json({ ok: false, error: { code: "APPROVAL_REFUSED", message: "There is no approval for this exact action and input." } }, { status: 409 });
+        approval.status = "used";
+      }
       calls.push(name);
       const data = answer(name);
       return data ? Response.json({ ok: true, data }) : Response.json({ ok: false, error: { code: "NOT_FOUND", message: name } }, { status: 404 });
@@ -97,7 +114,7 @@ afterAll(() => {
 });
 
 /** Only what is listed here: no key, profile or CI sign-in of the machine reaches the CLI. */
-function lefine(args: string[], onStderr: (text: string) => void = () => {}): Promise<{ code: number | null; out: string; err: string; json: any }> {
+function lefine(args: string[], onStderr: (text: string, stop: () => void) => void = () => {}): Promise<{ code: number | null; out: string; err: string; json: any }> {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, [CLI, ...args], {
       cwd: app,
@@ -107,11 +124,11 @@ function lefine(args: string[], onStderr: (text: string) => void = () => {}): Pr
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => (out += d));
-    child.stderr.on("data", (d) => onStderr((err += d)));
+    child.stderr.on("data", (d) => onStderr((err += d), () => child.kill("SIGKILL")));
     child.on("close", (code) => {
       expect(out + err).not.toContain(TOKEN);
       // Exactly one JSON object: anything else on stdout does not parse.
-      resolve({ code, out, err, json: JSON.parse(out) });
+      resolve({ code, out, err, json: code === null ? null : JSON.parse(out) });
     });
   });
 }
@@ -149,6 +166,24 @@ test("init --create, push, publish, publish again, status: one JSON object each,
   const status = await lefine(["strings", "status", "--json"]);
   expect([status.code, status.err]).toEqual([0, ""]);
   expect(status.json).toMatchObject({ ok: true, liveVersion: "v1", pending: 0, preview: { incomplete: [GAP] } });
+
+  // 6. A release that changes no file, and a person who wants to be asked. The first process is stopped while it waits;
+  //    the person says yes; the command it printed publishes, once.
+  ownWord = true;
+  asking = true;
+  const printed = /npx lefine (strings publish .*--approval apr_[0-9a-f]{32})/;
+  const stopped = await lefine(["strings", "publish", "--yes", "--json"], (err, stop) => {
+    if (err.includes("Waiting for the answer")) stop();
+  });
+  expect([stopped.code, stopped.out]).toEqual([null, ""]);
+  expect(calls.filter((c) => c === "strings.releases.publish")).toHaveLength(1);
+  approval!.status = "approved";
+  const later = printed.exec(stopped.err)![1]!.split(" ");
+  const resumed = await lefine(later);
+  expect([resumed.code, resumed.err]).toEqual([0, ""]);
+  expect(resumed.json).toMatchObject({ ok: true, published: true, verified: true });
+  expect((await lefine(later)).json).toMatchObject({ ok: true, published: false, reason: "nothing to publish" });
+  expect(calls.filter((c) => c === "strings.releases.publish")).toHaveLength(2);
 
   // The same create in another folder stops: no second app.
   const other = join(root, "other");

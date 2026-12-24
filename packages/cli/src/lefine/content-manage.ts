@@ -9,6 +9,7 @@ import { openInBrowser, out, type GlobalOptions } from "./auth-commands.js";
 import { callWithApproval, createOpClient, LefineError, type OpClient } from "./client.js";
 import { failContent, pickContentProject } from "./content-types.js";
 import { resolveLefineAuth } from "./credentials.js";
+import { rerunCommand } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
 import { canonicalLocale, confirmOrExplain, type Ask } from "./strings-commands.js";
 
@@ -287,20 +288,14 @@ export async function contentPublishCommand(id: string, options: ContentPublishO
     }
     // Bound to the version shown: if someone saves the page meanwhile, the server refuses instead of publishing it.
     const input = { projectId: project.id, entryId: page.id, locales, expectedVersionNo: page.headVersionNo };
-    const saved = await (options.approval
-      ? ops.callOp<{ id: string; headVersionNo: number; locales: PageLocale[] }>("content.entries.publish", input, { approval: options.approval })
-      : callWithApproval<{ id: string; headVersionNo: number; locales: PageLocale[] }>(ops, "content.entries.publish", input, {
-          openBrowser: deps.openBrowser ?? openInBrowser,
-          say: (line: string) => (options.json ? console.error(line) : console.log(line)),
-          ...(deps.sleep ? { sleep: deps.sleep } : {}),
-          ...(deps.now ? { now: deps.now } : {}),
-          ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
-        })
-    ).catch((err: unknown) => {
-      if (err instanceof LefineError && err.code === "APPROVAL_PENDING" && err.approval) {
-        throw new Error(`Once a person approves ${err.approval.url} , run lefine content publish ${page.id} --locales ${locales.join(",")} --yes --approval ${err.approval.id}.`);
-      }
-      throw err;
+    const saved = await callWithApproval<{ id: string; headVersionNo: number; locales: PageLocale[] }>(ops, "content.entries.publish", input, {
+      openBrowser: deps.openBrowser ?? openInBrowser,
+      say: (line: string) => (options.json ? console.error(line) : console.log(line)),
+      rerun: rerunCommand(["content", "publish", page.id], { "--locales": options.locales, "--yes": true, "--project": options.project, "--api-url": options.apiUrl, "--json": options.json }),
+      ...(options.approval ? { approval: options.approval } : {}),
+      ...(deps.sleep ? { sleep: deps.sleep } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+      ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
     });
     out(options.json, { published: true, ...saved }, () => console.log(`  ${green("✓")} Published ${title} in ${locales.map(s).join(", ")}. ${localeLine(saved.locales ?? [])}`));
   } catch (err) {

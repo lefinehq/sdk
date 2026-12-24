@@ -6,7 +6,6 @@
  * reuses the existing v2 pull (manifest, sha256, never writes `{}`).
  */
 
-import { randomUUID } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { confirm } from "@inquirer/prompts";
@@ -21,6 +20,7 @@ import { callWithApproval, LefineError, createOpClient, getMe, type OpClient } f
 import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { githubActionsAuth } from "./github-oidc.js";
 import { notLiveJson, notLiveLines } from "./not-live.js";
+import { rerunCommand } from "./rerun.js";
 import { safeText } from "./safe-text.js";
 import { detectBinding, fetchSourceKeys, renderStringsTypes, type TypesBinding } from "./strings-types.js";
 import {
@@ -583,7 +583,7 @@ function judge(delivery: DeliveryChecks, priorVersion: string | null): "verified
   return delivery.checks.every((c) => c.status === "ok") ? "verified" : "failed";
 }
 
-export async function stringsPublishCommand(options: StringsOptions, deps: PublishDeps = {}): Promise<void> {
+export async function stringsPublishCommand(options: StringsOptions & { approval?: string }, deps: PublishDeps = {}): Promise<void> {
   const sleep = deps.sleep ?? realSleep;
   const now = deps.now ?? Date.now;
   try {
@@ -624,19 +624,22 @@ export async function stringsPublishCommand(options: StringsOptions, deps: Publi
       return;
     }
 
-    // A retry with the same id joins this release instead of publishing twice. It goes live at once, unless the key's
-    // person turned asking on in Lefine: then a person approves it there (the key cannot, #55), the browser opens and
-    // the CLI waits for the yes. --yes only skips the question above.
+    // It goes live at once, unless the key's person turned asking on in Lefine: then a person approves it there (the key
+    // cannot, #55), the browser opens and the CLI waits for the yes. --yes only skips the question above.
+    // No requestId: an approval is for the exact input, so a random one would tie the yes to this process. An approval
+    // runs one publish, and without one the CLI sends one call.
     const answer = await callWithApproval<RunOutput>(
       ops,
       "strings.releases.publish",
-      { appId, requestId: randomUUID() },
+      { appId },
       {
         sleep,
         now,
         openBrowser: deps.openBrowser ?? openInBrowser,
         ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
         say: (line) => (options.json ? console.error(line) : console.log(line)),
+        rerun: rerunCommand(["strings", "publish"], { "--project": options.project, "--dir": options.dir, "--yes": true, "--api-url": options.apiUrl, "--json": options.json }),
+        ...(options.approval ? { approval: options.approval } : {}),
       },
     );
 

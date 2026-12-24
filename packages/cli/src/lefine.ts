@@ -78,6 +78,7 @@ program
   .option("--app <id|slug>", "The app, without the question (CI)")
   .option("--create <name>", "Create a new Strings app with this name first. Asks a person first if asking is on in Lefine")
   .option("--new", "With --create: make the app even when one has this name")
+  .option("--approval <id>", "With --create: use the yes a person already gave (the waiting run prints this command)")
   .option("--source-locale <tag>", "With --create: the source language (default: en)")
   .option("--languages <tags>", "With --create: target languages, comma separated (e.g. de,pt-BR)")
   .option("-d, --dir <path>", "The app's directory")
@@ -156,6 +157,7 @@ projectOptions(strings.command("missing").description("Names in your code with n
 
 projectOptions(strings.command("publish").description("Publish to the CDN and wait until every locale is verified. Goes live at once, unless you turned asking on in Lefine (Settings › API keys)"))
   .option("-y, --yes", "Skip the question here. If asking is on in Lefine, the CLI opens the page and waits for a yes")
+  .option("--approval <id>", "Run a publish a person already approved")
   .action((options) => stringsPublishCommand(options));
 
 projectOptions(strings.command("status").description("Live revision, pending changes and the last CDN check")).action(
@@ -293,6 +295,7 @@ contentOptions(content.command("push").description("Make Lefine's content types 
   .option("-c, --config <path>", "Config file (default: lefine.config.ts, .mts, .mjs, .js or .json here)")
   .option("-d, --dir <path>", "Directory to look in")
   .option("--dry-run", "Show what would change and stop")
+  .option("--approval <id>", "Use the yes a person already gave, for the first type that still changes")
   .option("-y, --yes", "Skip the question here. If asking is on in Lefine, the CLI opens the page and waits for a yes")
   .action((options) => contentPushCommand(options));
 

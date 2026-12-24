@@ -33,6 +33,8 @@ export interface InitOptions extends GlobalOptions {
   create?: string;
   /** With --create: make the app even when the workspace has one with this name. */
   new?: boolean;
+  /** With --create: the id a person already approved. */
+  approval?: string;
   /** The new app's source language, with --create (default en). */
   sourceLocale?: string;
   /** The new app's target languages, comma separated, with --create. */
@@ -98,7 +100,9 @@ async function createApp(ops: ReturnType<typeof createOpClient>, options: InitOp
       );
     }
   }
-  const created = await callWithApproval<AppSummary>(ops, "strings.apps.create", input, waitFor("A new app counts against the plan's project limit", options.json, deps));
+  // The same flags make the same input: the server ties the person's yes to it.
+  const rerun = rerunCommand(["init"], { "--create": name, "--new": options.new, "--source-locale": options.sourceLocale, "--languages": options.languages, ...sameFolder(options) });
+  const created = await callWithApproval<AppSummary>(ops, "strings.apps.create", input, waitFor("A new app counts against the plan's project limit", options.json, deps, rerun, options.approval));
   // The server answers with the app as stored; the list shape (keyCount) is filled for the scaffold.
   return { ...created, keyCount: created.keyCount ?? 0, targetLocales: created.targetLocales ?? targetLocales };
 }

@@ -7,8 +7,9 @@
 import type { Issue } from "../analyzer/types.js";
 import { bold, cyan, dim, green, red, yellow } from "../utils/colors.js";
 import { fail, openInBrowser, out } from "./auth-commands.js";
-import { callWithApproval, LefineError, type OpClient } from "./client.js";
+import { callWithApproval, type OpClient } from "./client.js";
 import { confirmOrExplain, loadAnalyzer, openSession, resolveTarget, type Ask, type StringsOptions } from "./strings-commands.js";
+import { rerunCommand } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
 
 /** The API's limits (strings.keys.usage). */
@@ -174,22 +175,17 @@ export async function stringsUnusedCommand(options: UsageOptions, deps: UsageDep
       const ids = usage.unused.map((u) => u.keyId);
       for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
         const input = { appId: session.appId, keyIds: ids.slice(i, i + DELETE_CHUNK) };
-        const done = await (
-          i === 0 && options.approval
-            ? session.ops.callOp<{ deleted: number }>("strings.keys.delete", input, { approval: options.approval })
-            : callWithApproval<{ deleted: number }>(session.ops, "strings.keys.delete", input, {
-                why: "Deleting keys cannot be undone",
-                openBrowser: deps.openBrowser ?? openInBrowser,
-                say,
-                ...(deps.sleep ? { sleep: deps.sleep } : {}),
-                ...(deps.now ? { now: deps.now } : {}),
-                ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
-              })
-        ).catch((err: unknown) => {
-          // Nobody answered while we waited: the same delete can run later with the person's yes.
-          if (err instanceof LefineError && err.code === "APPROVAL_PENDING" && err.approval) {
-            throw new Error(`${deleted} deleted so far. Once a person approves ${err.approval.url} , run this again with --approval ${err.approval.id}.`);
-          }
+        const done = await callWithApproval<{ deleted: number }>(session.ops, "strings.keys.delete", input, {
+          why: "Deleting keys cannot be undone",
+          openBrowser: deps.openBrowser ?? openInBrowser,
+          say,
+          rerun: rerunCommand(["strings", "unused"], { "--delete": true, "--namespace": options.namespace, "--ci": options.ci, "--yes": true, "--project": options.project, "--dir": options.dir, "--api-url": options.apiUrl, "--json": options.json }),
+          ...(i === 0 && options.approval ? { approval: options.approval } : {}),
+          ...(deps.sleep ? { sleep: deps.sleep } : {}),
+          ...(deps.now ? { now: deps.now } : {}),
+          ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
+        }).catch((err: unknown) => {
+          if (deleted > 0) say(`  ${deleted} deleted so far.`);
           throw err;
         });
         deleted += Number(done.deleted) || 0;

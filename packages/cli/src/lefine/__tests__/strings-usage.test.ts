@@ -177,7 +177,7 @@ describe("lefine strings unused", () => {
     await expect(
       stringsUnusedCommand({ ...opts, delete: true, yes: true }, { scan: scan(CODE), openBrowser: () => {}, sleep: async () => {}, now: () => (t += 60_000), approvalWaitMs: 100_000 }),
     ).rejects.toThrow("exit:1");
-    expect(logs.join("\n")).toContain("run this again with --approval apr_1");
+    expect(logs.join("\n")).toMatch(/run npx lefine strings unused --delete --yes .*--approval apr_1$/);
 
     calls = [];
     await stringsUnusedCommand({ ...opts, delete: true, yes: true, approval: "apr_1" }, { scan: scan(CODE) });

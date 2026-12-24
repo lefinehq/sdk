@@ -9,6 +9,7 @@ import { fail, openInBrowser, out, type GlobalOptions } from "./auth-commands.js
 import { callWithApproval, createOpClient, LefineError, type OpClient } from "./client.js";
 import { resolveLefineAuth } from "./credentials.js";
 import { canonicalLocale, confirmOrExplain, openSession, resolveTarget, type Ask, type StringsOptions } from "./strings-commands.js";
+import { rerunCommand } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
 import { itemsOf, type AppSummary, type Run } from "./types.js";
 
@@ -28,8 +29,11 @@ export interface Approvals {
   approvalWaitMs?: number;
 }
 
-export const waitFor = (why: string, json: boolean | undefined, deps: Approvals) => ({
-  why,
+/** `rerun`: the command that sends the same input again. `approval`: what --approval was given. */
+export const waitFor = (why: string | undefined, json: boolean | undefined, deps: Approvals, rerun: string, approval?: string) => ({
+  ...(why ? { why } : {}),
+  rerun,
+  ...(approval ? { approval } : {}),
   openBrowser: deps.openBrowser ?? openInBrowser,
   say: (line: string) => (json ? console.error(line) : console.log(line)),
   ...(deps.sleep ? { sleep: deps.sleep } : {}),
@@ -37,13 +41,8 @@ export const waitFor = (why: string, json: boolean | undefined, deps: Approvals)
   ...(deps.approvalWaitMs !== undefined ? { waitMs: deps.approvalWaitMs } : {}),
 });
 
-/** An answer that waited too long names the rerun, so nobody has to find the approval again. */
-export const pendingHint = (err: unknown, rerun: string): never => {
-  if (err instanceof LefineError && err.code === "APPROVAL_PENDING" && err.approval) {
-    throw new Error(`Once a person approves ${err.approval.url} , run ${rerun} --approval ${err.approval.id}.`);
-  }
-  throw err;
-};
+/** How a strings command found its app and was run, for the command it prints. */
+export const sameApp = (options: StringsOptions) => ({ "--project": options.project, "--dir": options.dir, "--api-url": options.apiUrl, "--json": options.json });
 
 // ── lefine apps ───────────────────────────────────────────────────────
 
@@ -164,10 +163,7 @@ export async function keysDeleteCommand(names: string[], options: KeysDeleteOpti
       return;
     }
     const input = { appId, keyIds };
-    const done = await (options.approval
-      ? ops.callOp<{ deleted: number }>("strings.keys.delete", input, { approval: options.approval })
-      : callWithApproval<{ deleted: number }>(ops, "strings.keys.delete", input, waitFor("Deleting keys cannot be undone", options.json, deps))
-    ).catch((err: unknown) => pendingHint(err, `lefine strings keys delete ${names.join(" ")} --yes`));
+    const done = await callWithApproval<{ deleted: number }>(ops, "strings.keys.delete", input, waitFor("Deleting keys cannot be undone", options.json, deps, rerunCommand(["strings", "keys", "delete", ...names], { "--yes": true, ...sameApp(options) }), options.approval));
     out(options.json, done, () => console.log(`  ${green("✓")} Deleted ${Number(done.deleted) || 0} keys. The next publish takes them off the CDN.`));
   } catch (err) {
     fail(err, options.json);
@@ -217,10 +213,7 @@ export async function languagesAddCommand(locale: string, options: StringsOption
     const tag = canonicalLocale(locale);
     const { ops, appId } = await openSession(options, await resolveTarget(options));
     const input = { appId, locale: tag };
-    const done = await (options.approval
-      ? ops.callOp<{ app: AppSummary }>("strings.locales.add", input, { approval: options.approval })
-      : callWithApproval<{ app: AppSummary }>(ops, "strings.locales.add", input, waitFor("A new language changes what the app ships", options.json, deps))
-    ).catch((err: unknown) => pendingHint(err, `lefine strings languages add ${tag}`));
+    const done = await callWithApproval<{ app: AppSummary }>(ops, "strings.locales.add", input, waitFor("A new language changes what the app ships", options.json, deps, rerunCommand(["strings", "languages", "add", tag], sameApp(options)), options.approval));
     out(options.json, done, () => console.log(`  ${green("✓")} Added ${s(tag)}. Languages now: ${[done.app.sourceLocale, ...done.app.targetLocales].map(s).join(", ")}.`));
   } catch (err) {
     fail(err, options.json);
@@ -242,10 +235,7 @@ export async function languagesRemoveCommand(locale: string, options: StringsOpt
     }
     // The yes above is the confirm flag; a person still approves in Lefine.
     const input = { appId, locale: tag, confirm: true };
-    const done = await (options.approval
-      ? ops.callOp<{ app: AppSummary }>("strings.locales.remove", input, { approval: options.approval })
-      : callWithApproval<{ app: AppSummary }>(ops, "strings.locales.remove", input, waitFor("Removing a language deletes its translations and cannot be undone", options.json, deps))
-    ).catch((err: unknown) => pendingHint(err, `lefine strings languages remove ${tag} --yes`));
+    const done = await callWithApproval<{ app: AppSummary }>(ops, "strings.locales.remove", input, waitFor("Removing a language deletes its translations and cannot be undone", options.json, deps, rerunCommand(["strings", "languages", "remove", tag], { "--yes": true, ...sameApp(options) }), options.approval));
     out(options.json, done, () => console.log(`  ${green("✓")} Removed ${s(tag)}. Languages now: ${[done.app.sourceLocale, ...done.app.targetLocales].map(s).join(", ")}. The next publish takes it off the CDN.`));
   } catch (err) {
     fail(err, options.json);
