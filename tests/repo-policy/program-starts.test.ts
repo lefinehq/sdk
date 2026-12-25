@@ -132,6 +132,9 @@ describe("scripts/program.ts", () => {
   it("takes the installed program, also when the repository comes first in PATH", () => {
     expect(program("npm", { env: { PATH: `:.:${repo}:${own}:${bin}` }, cwd: repo, home: join(root, "home") })).toBe(join(bin, "npm"));
   });
+  it("takes a full path as it is", () => {
+    expect(program(join(own, "npm"), { env: { PATH: bin }, cwd: repo, home: join(root, "home") })).toBe(join(own, "npm"));
+  });
   it("fails when the program is only in the repository", () => {
     expect(() => program("npm", { env: { PATH: `:.:${repo}:${own}` }, cwd: repo, home: join(root, "home") })).toThrow("npm was not found in PATH");
   });
