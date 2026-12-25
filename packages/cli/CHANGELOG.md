@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.4
+
+### Patch Changes
+
+- Published through GitHub, without an npm token. No change in behaviour.
+
 ## 0.7.3
 
 ### Patch Changes

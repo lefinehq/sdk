@@ -1,5 +1,11 @@
 # @better-i18n/mcp
 
+## 0.21.5
+
+### Patch Changes
+
+- Published through GitHub, without an npm token. No change in behaviour.
+
 ## 0.21.4
 
 ### Patch Changes
