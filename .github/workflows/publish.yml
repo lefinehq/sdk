@@ -5,10 +5,10 @@ name: Release
 # - push to main  -> `version`: opens or updates the "Version Packages" PR. It never publishes:
 #   changesets/action gets no `publish` command and the job has no id-token.
 # - workflow_dispatch on main (Actions -> Release -> Run workflow) -> `publish`: scripts/release.ts
-#   publishes every version npm does not have yet. Running it is the release decision.
+#   publishes every version npm does not have yet, of the one group that is chosen. Running it is the release decision.
 #
-# Publishing uses npm trusted publishing (OIDC): no NPM_TOKEN. Each package lists this repository and
-# publish.yml as its trusted publisher on npmjs.com; docs/releasing.md has the exact settings. npm adds
+# Publishing uses npm trusted publishing (OIDC): no NPM_TOKEN. Each package of a group lists this repository and
+# publish.yml as its trusted publisher on npmjs.com, with `npm publish` allowed and no environment. npm adds
 # provenance by itself when the repo is public. Trusted publishing needs npm >= 11.5.1 and
 # Node >= 22.14 (docs.npmjs.com/trusted-publishers).
 on:
@@ -17,6 +17,11 @@ on:
       - main
   workflow_dispatch:
     inputs:
+      packages:
+        description: "lefine = lefine, @lefine/cli, @lefine/mcp. better = @better-i18n/cli, @better-i18n/mcp"
+        type: choice
+        options: [lefine, better]
+        default: lefine
       dry-run:
         description: "Pack and run npm publish --dry-run only (nothing goes to npm)"
         type: boolean
@@ -26,6 +31,8 @@ permissions:
   contents: read
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('Release {0}{1}', inputs.packages, inputs.dry-run && ' (dry run)' || '') || '' }}
 
 jobs:
   version:
@@ -99,7 +106,9 @@ jobs:
       # Dependencies first, dist/ checked, one tarball per package, npm view + integrity check, then a tag.
       # The tarballs, SHA256SUMS and release.json go to release-artifacts/ (uploaded below).
       - name: Publish
-        run: bun scripts/release.ts --out release-artifacts ${{ inputs.dry-run && '--dry-run' || '' }}
+        run: bun scripts/release.ts --packages "$PACKAGES" --out release-artifacts ${{ inputs.dry-run && '--dry-run' || '' }}
+        env:
+          PACKAGES: ${{ inputs.packages }}
 
       # release.ts tags only what npm has, so a partial failure still pushes the tags that are real.
       - name: Push release tags

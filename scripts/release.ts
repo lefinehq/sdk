@@ -13,15 +13,20 @@
  *   4. `npm publish <tarball>`: in GitHub Actions npm signs in through trusted publishing (OIDC,
  *      no token) and adds provenance when the repo is public. Locally it uses your npm login.
  *   5. A package is tagged and printed as `New tag: name@version` only after `npm view name@version`
- *      returns it, and npm's `dist.integrity` is the sha512 of the tarball we packed.
+ *      returns it, and npm's `dist.integrity` is the sha512 of the tarball we packed. npm can need minutes to
+ *      show a version, so what is missing is looked at once more at the end, before the run is called failed.
+ *      A version that is on npm without a tag gets it in a later run, when our tarball is the one npm has.
  *   6. With `--out <dir>` the tarballs stay there, with `SHA256SUMS` and `release.json` (name, version,
  *      sha256, integrity, result). The Release workflow uploads that folder as an artifact, so the
  *      digest of what went to npm is on record. Without `--out` a temp folder is used and removed.
  *
- * Only Lefine packages (`lefine`, `@lefine/*`) are considered. The @better-i18n/* packages live in this
- * monorepo too but are released separately; pass --include-better to release them from here.
+ * One run releases one group (RELEASE_GROUPS) and never a package of another one:
+ *   --packages lefine   `lefine` and `@lefine/*`. Also without the option.
+ *   --packages better   `@better-i18n/cli` and `@better-i18n/mcp`, the two that npm lets publish.yml publish.
+ * The other @better-i18n/* packages are in no group. A new one needs its trusted publisher on npm first.
  *
- * Usage: bun scripts/release.ts [--dry-run] [--include-better] [--out <dir>]. Exits 1 if any package failed; the rest still go out.
+ * Usage: bun scripts/release.ts [--packages lefine|better] [--dry-run] [--out <dir>]. Exits 1 if any package failed; the rest
+ * still go out. An option it does not know stops it before anything is packed.
  */
 import { createHash } from "node:crypto";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -32,12 +37,8 @@ import { fileURLToPath } from "node:url";
 import { program } from "./program";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
-const DRY = process.argv.includes("--dry-run");
-const INCLUDE_BETTER = process.argv.includes("--include-better");
-const OUT_ARG = process.argv.indexOf("--out");
-const OUT = OUT_ARG > 0 ? process.argv[OUT_ARG + 1] : undefined;
 
-interface Pkg {
+export interface Pkg {
   dir: string;
   name: string;
   version: string;
@@ -58,17 +59,58 @@ export function readPackages(root: string, all = false): Pkg[] {
     .filter((p) => all || !p.private);
 }
 
-/** Packages this script releases by default: the unscoped `lefine` and everything under `@lefine/`. */
-export const LEFINE_PACKAGE = /^(lefine|@lefine\/.+)$/;
+/** What one run may release. `lefine` is the default: the unscoped `lefine` and everything under `@lefine/`. */
+export const RELEASE_GROUPS = {
+  lefine: /^(lefine|@lefine\/.+)$/,
+  better: /^@better-i18n\/(cli|mcp)$/,
+} as const;
+export type ReleaseGroup = keyof typeof RELEASE_GROUPS;
 
-export function isLefine(p: Pick<Pkg, "name">): boolean {
-  return LEFINE_PACKAGE.test(p.name);
+export function inGroup(group: ReleaseGroup, p: Pick<Pkg, "name">): boolean {
+  return RELEASE_GROUPS[group].test(p.name);
 }
 
-/** Dependencies on a private workspace package: npm would ship a package nobody can install. */
-export function privateDeps(p: Pkg, everything: Pkg[]): string[] {
+export interface Options {
+  group: ReleaseGroup;
+  dry: boolean;
+  out?: string;
+}
+
+/** Strict: a typo in `--dry-run` or in the group must not turn into a real release of something else. */
+export function readOptions(argv: string[]): Options {
+  const o: Options = { group: "lefine", dry: false };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === "--dry-run") o.dry = true;
+    else if (arg === "--packages") {
+      const group = argv[++i];
+      if (!group || !Object.hasOwn(RELEASE_GROUPS, group)) throw new Error(`--packages needs ${Object.keys(RELEASE_GROUPS).join(" or ")}, not ${group ? `"${group}"` : "nothing"}`);
+      o.group = group as ReleaseGroup;
+    } else if (arg === "--out") {
+      const out = argv[++i];
+      if (!out || out.startsWith("--")) throw new Error("--out needs a folder");
+      o.out = out;
+    } else throw new Error(`unknown option "${arg}"`);
+  }
+  return o;
+}
+
+/** Dependencies on a workspace package that is private here. */
+export function privateDeps(p: Pick<Pkg, "dependencies" | "peerDependencies">, everything: Pkg[]): string[] {
   const hidden = new Set(everything.filter((x) => x.private).map((x) => x.name));
   return Object.keys({ ...p.dependencies, ...p.peerDependencies }).filter((d) => hidden.has(d));
+}
+
+/**
+ * The private ones that a customer cannot install: npm has no version in the range the tarball asks for. Private here does not
+ * mean "not on npm": @better-i18n/mcp-types is a copy of a package that is published from another repo, and @better-i18n/mcp needs it.
+ */
+export function notInstallable(packedManifest: string, everything: Pkg[], npmHas: (name: string, range: string) => boolean): string[] {
+  const packed = JSON.parse(packedManifest) as Pick<Pkg, "dependencies" | "peerDependencies">;
+  return privateDeps(packed, everything)
+    .map((name) => [name, packed.dependencies?.[name] ?? packed.peerDependencies?.[name] ?? ""] as const)
+    .filter(([name, range]) => !range || !npmHas(name, range))
+    .map(([name, range]) => `${name} ${range || "(no version)"}`);
 }
 
 /**
@@ -165,113 +207,170 @@ export function sha256sums(packed: Packed[]): string {
   return packed.map((p) => `${p.sha256}  ${p.tarball}\n`).join("");
 }
 
-function npmIntegrity(name: string, version: string): string {
-  const r = spawnSync(program("npm"), ["view", `${name}@${version}`, "dist.integrity", "--prefer-online"], { encoding: "utf-8" });
-  return r.status === 0 ? r.stdout.trim() : "";
+/** What a release touches outside this file: npm, git, the disk and the clock. The tests bring their own. */
+export interface World {
+  /** npm shows exactly this version. */
+  onNpm(name: string, version: string): boolean;
+  /** npm has some version in this range. */
+  rangeOnNpm(name: string, range: string): boolean;
+  /** npm's `dist.integrity`, or "" while npm does not show it. */
+  integrity(name: string, version: string): string;
+  /** Files package.json points at that are not built. */
+  missing(p: Pkg): string[];
+  pack(p: Pkg): { manifest: string } & Pick<Packed, "tarball" | "sha256" | "integrity">;
+  /** The exit code of `npm publish`. */
+  publish(tarball: string, args: string[]): number | null;
+  hasTag(id: string): boolean;
+  tag(id: string): void;
+  sleep(ms: number): Promise<void>;
+  log(line: string): void;
 }
 
-function onNpm(name: string, version: string): boolean {
-  const r = spawnSync(program("npm"), ["view", `${name}@${version}`, "version", "--prefer-online"], { encoding: "utf-8" });
-  return r.status === 0 && r.stdout.trim() === version;
-}
+/** 2026-12-25: npm showed @lefine/cli 0.12.3 after 4 min 7 s. The wait was 3 minutes, so a good release ended red and had no tag. */
+export const NPM_WAIT = { tries: 60, everyMs: 10_000 };
 
-/** npm can take a few minutes before a new version shows in `npm view`. */
-async function waitOnNpm(name: string, version: string, tries = 18): Promise<boolean> {
+async function waitOnNpm(w: World, name: string, version: string, tries: number): Promise<boolean> {
   for (let i = 0; i < tries; i++) {
-    if (onNpm(name, version)) return true;
-    await new Promise((r) => setTimeout(r, 10_000));
+    if (i > 0) await w.sleep(NPM_WAIT.everyMs);
+    if (w.onNpm(name, version)) return true;
   }
   return false;
 }
 
-async function main(): Promise<void> {
-  const failed: string[] = [];
+/** Releases the candidates, dependencies first. `failed` is what npm does not have in our version at the end. */
+export async function release(candidates: Pkg[], everything: Pkg[], dry: boolean, w: World): Promise<{ failed: string[]; records: Packed[] }> {
+  const failed: Array<{ id: string; record?: Packed }> = [];
   const failedNames = new Set<string>();
   const records: Packed[] = [];
-  const out = OUT ? resolve(OUT) : mkdtempSync(join(tmpdir(), "release-"));
-  mkdirSync(out, { recursive: true });
-  const everything = readPackages(REPO, true);
-  const candidates = readPackages(REPO).filter((p) => INCLUDE_BETTER || isLefine(p));
-  const ignored = readPackages(REPO).length - candidates.length;
-  if (ignored > 0) console.log(`ignored  ${ignored} non-Lefine package(s) (pass --include-better to release them)`);
+
+  /** npm has it with our bytes: tagged. A raced or earlier publish of the same version is not ours. */
+  const settle = (record: Packed): boolean => {
+    if (w.integrity(record.name, record.version) !== record.integrity) return false;
+    const id = `${record.name}@${record.version}`;
+    record.result = "published";
+    if (!w.hasTag(id)) {
+      w.tag(id);
+      w.log(`New tag: ${id}`);
+    }
+    return true;
+  };
+
   for (const p of publishOrder(candidates)) {
     const id = `${p.name}@${p.version}`;
-    if (onNpm(p.name, p.version)) {
-      console.log(`skip     ${id} (on npm)`);
+    const fail = (why: string, record?: Packed) => {
+      w.log(`FAILED   ${id}: ${why}`);
+      failed.push({ id, record });
+      failedNames.add(p.name);
+    };
+    const there = w.onNpm(p.name, p.version);
+    if (there && !dry && w.hasTag(id)) {
+      w.log(`skip     ${id} (on npm)`);
       continue;
     }
     const blocked = failedDeps(p, failedNames);
-    if (blocked.length > 0) {
-      console.log(`FAILED   ${id}: waits for ${blocked.join(", ")}, which did not publish in this run`);
-      failed.push(id);
-      failedNames.add(p.name);
+    if (!there && blocked.length > 0) {
+      fail(`waits for ${blocked.join(", ")}, which did not publish in this run`);
       continue;
     }
-    const hidden = privateDeps(p, everything);
-    if (hidden.length > 0) {
-      console.log(`FAILED   ${id}: depends on ${hidden.join(", ")}, which is private (not on npm yet). Publish that first.`);
-      failed.push(id);
-      failedNames.add(p.name);
-      continue;
-    }
-    const missing = promisedFiles(p).filter((f) => !existsSync(join(p.dir, f)));
+    const missing = w.missing(p);
     if (missing.length > 0) {
-      console.log(`FAILED   ${id}: not built, missing ${missing.join(", ")}`);
-      failed.push(id);
-      failedNames.add(p.name);
+      fail(`not built, missing ${missing.join(", ")}`);
       continue;
     }
-    // --quiet prints only the tarball's file name.
-    const packed = execFileSync(program("bun"), ["pm", "pack", "--destination", out, "--quiet"], { cwd: p.dir, encoding: "utf-8" }).trim().split("\n").pop()!;
-    const tarball = join(out, basename(packed));
-    const manifest = execFileSync(program("tar"), ["-xOzf", tarball, "package/package.json"], { encoding: "utf-8" });
+    const { manifest, ...packed } = w.pack(p);
+    const record: Packed = { name: p.name, version: p.version, ...packed, result: "failed" };
+    if (there && !dry) {
+      // On npm, no tag: an earlier run stopped waiting, or somebody published by hand. Only our own bytes get a tag of this commit.
+      if (settle(record)) records.push(record);
+      else w.log(`skip     ${id} (on npm with other bytes than this commit packs: no tag)`);
+      continue;
+    }
     if (manifest.includes('"workspace:')) {
-      console.log(`FAILED   ${id}: the tarball still has a workspace: range (run bun install so the lockfile knows the versions)`);
-      failed.push(id);
-      failedNames.add(p.name);
+      fail("the tarball still has a workspace: range (run bun install so the lockfile knows the versions)");
       continue;
     }
     const stale = staleWorkspaceRanges(p, manifest, everything);
     if (stale.length > 0) {
-      console.log(`FAILED   ${id}: the tarball's dependency ranges are out of date: ${stale.join("; ")}. Run bun install so bun.lock knows the current versions, then release again.`);
-      failed.push(id);
-      failedNames.add(p.name);
+      fail(`the tarball's dependency ranges are out of date: ${stale.join("; ")}. Run bun install so bun.lock knows the current versions, then release again.`);
       continue;
     }
-    const record: Packed = { name: p.name, version: p.version, tarball: basename(tarball), ...digests(tarball), result: "failed" };
+    const hidden = notInstallable(manifest, everything, w.rangeOnNpm);
+    if (hidden.length > 0) {
+      fail(`needs ${hidden.join(", ")}, which is private here and not on npm. Publish that first.`);
+      continue;
+    }
     records.push(record);
-    console.log(`packed   ${id} sha256:${record.sha256}`);
-    const publish = spawnSync(program("npm"), ["publish", tarball, "--access", "public", ...distTag(p.version), ...(DRY ? ["--dry-run"] : [])], { stdio: "inherit" });
-    if (DRY) {
-      console.log(publish.status === 0 ? `dry-run  ${id}` : `FAILED   ${id} (dry run)`);
-      if (publish.status === 0) record.result = "dry-run";
-      else {
-        failed.push(id);
-        failedNames.add(p.name);
-      }
-      failedNames.add(p.name);
+    w.log(`packed   ${id} sha256:${record.sha256}`);
+    if (there) {
+      // npm refuses a version it has, also in a dry run: this rehearsal ends with the checks above.
+      record.result = "dry-run";
+      w.log(`checked  ${id} (on npm already)`);
+      continue;
+    }
+    const code = w.publish(record.tarball, [...distTag(p.version), ...(dry ? ["--dry-run"] : [])]);
+    if (dry) {
+      if (code === 0) {
+        record.result = "dry-run";
+        w.log(`dry-run  ${id}`);
+      } else fail(`npm publish --dry-run exited ${code}`);
       continue;
     }
     // A failed exit can still mean "already there" when a retry races npm's processing: npm decides.
-    if (!(await waitOnNpm(p.name, p.version, publish.status === 0 ? 18 : 3))) {
-      console.log(`FAILED   ${id}: npm publish exited ${publish.status} and npm does not have it`);
-      failed.push(id);
-      failedNames.add(p.name);
-      continue;
-    }
-    // npm has this version, but is it our tarball? A raced or earlier publish of the same version is not.
-    const remote = npmIntegrity(p.name, p.version);
-    if (remote !== record.integrity) {
-      console.log(`FAILED   ${id}: npm has it, but its integrity ${remote || "(none)"} is not our tarball's ${record.integrity}`);
-      failed.push(id);
-      failedNames.add(p.name);
-      continue;
-    }
-    record.result = "published";
-    spawnSync(program("git"), ["tag", id], { cwd: REPO, stdio: "ignore" });
-    console.log(`New tag: ${id}`);
+    if (!(await waitOnNpm(w, p.name, p.version, code === 0 ? NPM_WAIT.tries : 3))) fail(`npm publish exited ${code} and npm does not show it yet`, record);
+    else if (!settle(record)) fail(`npm has it, but its integrity ${w.integrity(p.name, p.version) || "(none)"} is not our tarball's ${record.integrity}`, record);
   }
-  if (OUT) {
+
+  // The last look: while the others went out, npm had time to show the ones that were missing.
+  const still = failed.filter(({ id, record }) => {
+    if (!record || !w.onNpm(record.name, record.version) || !settle(record)) return true;
+    w.log(`late     ${id}: npm has it now, with our bytes`);
+    return false;
+  });
+  return { failed: still.map((f) => f.id), records };
+}
+
+function npmView(spec: string, field: string): string {
+  const r = spawnSync(program("npm"), ["view", spec, field, "--prefer-online"], { encoding: "utf-8" });
+  return r.status === 0 ? r.stdout.trim() : "";
+}
+
+export function realWorld(out: string): World {
+  return {
+    onNpm: (name, version) => npmView(`${name}@${version}`, "version") === version,
+    // Outside every published version npm view exits 1.
+    rangeOnNpm: (name, range) => npmView(`${name}@${range}`, "version") !== "",
+    integrity: (name, version) => npmView(`${name}@${version}`, "dist.integrity"),
+    missing: (p) => promisedFiles(p).filter((f) => !existsSync(join(p.dir, f))),
+    pack: (p) => {
+      // --quiet prints only the tarball's file name.
+      const packed = execFileSync(program("bun"), ["pm", "pack", "--destination", out, "--quiet"], { cwd: p.dir, encoding: "utf-8" }).trim().split("\n").pop()!;
+      const file = join(out, basename(packed));
+      return { tarball: basename(file), manifest: execFileSync(program("tar"), ["-xOzf", file, "package/package.json"], { encoding: "utf-8" }), ...digests(file) };
+    },
+    publish: (tarball, args) => spawnSync(program("npm"), ["publish", join(out, tarball), "--access", "public", ...args], { stdio: "inherit" }).status,
+    hasTag: (id) => spawnSync(program("git"), ["rev-parse", "--verify", "--quiet", `refs/tags/${id}`], { cwd: REPO, stdio: "ignore" }).status === 0,
+    tag: (id) => void execFileSync(program("git"), ["tag", id], { cwd: REPO, stdio: "ignore" }),
+    sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+    log: (line) => console.log(line),
+  };
+}
+
+async function main(): Promise<void> {
+  let options: Options;
+  try {
+    options = readOptions(process.argv.slice(2));
+  } catch (err) {
+    console.error(`release: ${(err as Error).message}. Nothing was packed or published.`);
+    process.exit(2);
+  }
+  const out = options.out ? resolve(options.out) : mkdtempSync(join(tmpdir(), "release-"));
+  mkdirSync(out, { recursive: true });
+  const open = readPackages(REPO);
+  const candidates = open.filter((p) => inGroup(options.group, p));
+  console.log(`group    ${options.group}: ${candidates.map((p) => `${p.name}@${p.version}`).join(", ")}${options.dry ? " (dry run)" : ""}`);
+  console.log(`ignored  ${open.length - candidates.length} package(s) that are not in this group`);
+  const { failed, records } = await release(candidates, readPackages(REPO, true), options.dry, realWorld(out));
+  if (options.out) {
     writeFileSync(join(out, "SHA256SUMS"), sha256sums(records));
     writeFileSync(join(out, "release.json"), `${JSON.stringify(records, null, 2)}\n`);
     console.log(`\nTarballs, SHA256SUMS and release.json are in ${out}`);
