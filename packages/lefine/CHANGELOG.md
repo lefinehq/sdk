@@ -16,6 +16,7 @@
 
 ### Patch Changes
 
+- Each language is downloaded once. The loader no longer asks for `messages.ir.json` next to `translations.json` (the same texts, compiled), which doubled the download per language. The verified texts are compiled locally, once per version. A compiled form saved with a device copy or snapshot is still used.
 - The workflow lines of `lefine ci trust add` name the source language (`--locale en`). Without it the push takes the language from an old i18n config in the repository, and that can be another one.
 - The MCP tool `lefine_import_locale_files` warns first when an import replaces translations that are in Lefine: how many, how many a person wrote or approved, and which. Then it needs the plan id of that dry run (`confirmPlan`).
 - A key is never printed. With a line break inside the key (a bad paste), the error text of the request had the whole key in it. Now the CLI takes off spaces and line breaks around a key, refuses a broken one before any call, and says where it came from: `LEFINE_TOKEN`, `--token` or the saved key. A `--token` typed at the wrong place (`--project --token=...`) is not repeated in the error.

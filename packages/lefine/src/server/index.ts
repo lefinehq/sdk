@@ -130,7 +130,7 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
     throw new Error(`lefine: timeZone "${timeZone}" is not one Intl knows. Use an IANA name like "Europe/Istanbul".`);
   }
 
-  /** A locale's texts: the edge's compiled file, or compiled here once per published version. */
+  /** A locale's texts, compiled here once per published version (or the compiled form a snapshot saved). */
   async function messages(locale: string): Promise<MessageTree> {
     const file = await loader.load(locale);
     const key = `${file.locale}|${file.stamp}`;
