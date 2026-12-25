@@ -93,7 +93,9 @@ in 5 s); a failing endpoint backs off 60 s doubling to 1 h and a batch is droppe
 Frameworks: in a browser, `<StringsProvider>` flushes on page hide (a beacon) and `useLefineAnalytics()` gives `flush()` and `stop()`.
 In React Native the `appState` you give `revalidateOnForeground` also flushes when the app goes to the background; add
 `...platformFromReactNative(Platform)` to `analytics` (OS and device class cannot be read from a global there). In a Next.js
-app, `lefine.Provider` hands the browser the workspace and app id (plain JSON); the server records its own renders.
+app, `lefine.Provider` hands the browser the workspace and app id (plain JSON); the server records its own renders. A static
+page renders only in `next build`, so there (`NEXT_PHASE=phase-production-build`) the server sends missing keys only, a batch
+every 10 s and the rest when the build worker ends; load times are left out, since a build's are no visitor's.
 
 ## Content in Next.js: cache, publish and draft mode
 
