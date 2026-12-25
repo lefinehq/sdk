@@ -45,6 +45,15 @@ export interface ChangeSet {
   }>;
 }
 
+/** Texts of a language that are still the source text (three words or more). Lefine does not import them, so it can draft them. */
+export interface SourceCopies {
+  texts: number;
+  /** Of these, the ones Lefine has no text for: the language misses them. */
+  missing: number;
+  /** The first ones, the missing first. */
+  keys: string[];
+}
+
 export interface ImportPreview {
   /** Pass to strings.import.apply: what was shown is what is applied. */
   digest: string;
@@ -54,6 +63,8 @@ export interface ImportPreview {
   newNamespace: boolean;
   /** Texts in Lefine now that the file would write over, and how many a person wrote or approved. Absent from an older server. */
   replaces?: { texts: number; byPeople: number };
+  /** Texts the import leaves out because they are the source text unchanged; also counted in `tally.skipped`. Absent from an older server. */
+  sourceCopies?: SourceCopies;
   alreadyImported: { runId: string; at: string } | null;
   /** Empty `locales`: nothing would change. */
   changes: ChangeSet;

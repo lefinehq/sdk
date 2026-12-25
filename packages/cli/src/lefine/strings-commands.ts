@@ -33,6 +33,7 @@ import {
   type DeliveryChecks,
   type ImportFileInput,
   type ImportPreview,
+  type SourceCopies,
   type ReleasePreview,
   type Run,
   type RunOutput,
@@ -269,6 +270,8 @@ export interface PushResult {
   replaces?: Replaced;
   /** --no-overwrite: texts of the file that were left out because Lefine has another one. `keys` names the first 20. */
   kept?: { texts: number; keys: string[] };
+  /** Texts of the file that did not go in because they are the source text unchanged. `keys` names the first 20. */
+  sourceCopies?: SourceCopies;
   runs: Run[];
   /** Runs that did not finish cleanly. A run whose changed source texts only wait for a person is not one. */
   bad: Run[];
@@ -277,6 +280,12 @@ export interface PushResult {
   /** What the waiting step says: how many, the first keys, the link where a person answers. */
   detail?: string;
 }
+
+/**
+ * Whether a push that nobody watches (`--yes`, CI) has to end with exit 1: texts were left out and the language still misses
+ * them. In a terminal the lines say it.
+ */
+export const missesTexts = (results: PushResult[], options: StringsOptions): boolean => (options.yes || !canAsk(options)) && results.some((r) => (r.sourceCopies?.missing ?? 0) > 0);
 
 /** The step a source push leaves waiting when it would change source texts that need a person's yes. */
 export const WAITING_STEP = "Changed source texts";
@@ -300,8 +309,8 @@ export async function stringsPushCommand(options: PushOptions, ask: Ask = confir
     const source = other ? { locale: other.locale, messages: {} as RemoteTranslations, path: resolve(options.file!) } : readSource(target, options);
     await refuseToReplace(session, [{ source, other }], options);
     const result = await pushOne(session, source, other, options, ask);
-    out(options.json, { applied: result.applied, tally: result.tally, ...(result.replaces ? { replaces: result.replaces } : {}), ...(result.kept ? { kept: result.kept } : {}), ...(result.waiting ? { waiting: true, detail: result.detail } : {}), ...(result.runs.length ? { runs: result.runs } : {}) }, () => {});
-    if (result.bad.length > 0) process.exit(1);
+    out(options.json, { applied: result.applied, tally: result.tally, ...(result.replaces ? { replaces: result.replaces } : {}), ...(result.kept ? { kept: result.kept } : {}), ...(result.sourceCopies ? { sourceCopies: result.sourceCopies } : {}), ...(result.waiting ? { waiting: true, detail: result.detail } : {}), ...(result.runs.length ? { runs: result.runs } : {}) }, () => {});
+    if (result.bad.length > 0 || missesTexts([result], options)) process.exit(1);
   } catch (err) {
     fail(err, options.json);
   }
@@ -388,7 +397,7 @@ async function pushAll(target: Target, session: Session, options: PushOptions, a
     { applied: !bad && results.some((r) => r.applied), locales: results.map(({ bad: _, ...r }) => r), skipped },
     () => {},
   );
-  if (bad) process.exit(1);
+  if (bad || missesTexts(results, options)) process.exit(1);
 }
 
 const isSourceLocale = (session: Session, locale: string) => canonicalLocale(locale).toLowerCase() === canonicalLocale(session.app.sourceLocale).toLowerCase();
@@ -477,6 +486,7 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
   const isSource = isSourceLocale(session, source.locale);
   const inputs = importInputs(session, { source, other, state });
   const kept: string[] = [];
+  const copies: SourceCopies = { texts: 0, missing: 0, keys: [] };
   const previews: ImportPreview[] = [];
   const runs: Run[] = [];
   const sent: string[] = [];
@@ -489,6 +499,7 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
     tally: total,
     ...(warned ? { replaces: replacedBy(previews) } : {}),
     ...(kept.length > 0 ? { kept: { texts: kept.length, keys: kept.slice(0, 20) } } : {}),
+    ...(copies.texts > 0 ? { sourceCopies: { ...copies, keys: copies.keys.slice(0, 20) } } : {}),
     runs,
     bad: runs.filter((r) => r.status !== "succeeded" && waitingDetail(r) === null),
     ...(waits().length ? { waiting: true as const, detail: waits().join("\n") } : {}),
@@ -515,6 +526,10 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
     } else preview = await session.ops.callOp<ImportPreview>("strings.import.preview", whole);
     previews.push(preview);
     for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += num(preview.tally[k]);
+    copies.texts += num(preview.sourceCopies?.texts);
+    copies.missing += num(preview.sourceCopies?.missing);
+    // A String Catalog holds every language: its names say which one already.
+    copies.keys.push(...(preview.sourceCopies?.keys ?? []).map((k) => (whole.fileName.endsWith(".xcstrings") ? k : `${whole.namespace}.${k}`)));
     const nothing = num(preview.tally.created) + num(preview.tally.updated) === 0;
     const warning = nothing ? null : replaceWarning(replacedBy([preview]), isSource);
     if (warning) warned = true;
@@ -561,8 +576,10 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
   done.applied = runs.length > 0 && done.bad.length === 0;
   if (options.json) return done;
   console.log();
-  if (runs.length === 0) console.log(`  Nothing to push. Lefine already has ${kept.length > 0 ? "a text for each of these keys" : "these texts"}.`);
+  if (runs.length === 0 && copies.texts > 0) console.log("  Nothing was pushed.");
+  else if (runs.length === 0) console.log(`  Nothing to push. Lefine already has ${kept.length > 0 ? "a text for each of these keys" : "these texts"}.`);
   else if (done.bad.length === 0) console.log(`  ${green("✓")} Pushed ${plural(total.created + total.updated, "text")}${isSource ? "" : ` in ${s(source.locale)}`}.`);
+  if (copies.texts > 0) for (const line of leftOutLines(copies, source.locale, session.app.sourceLocale, options)) console.log(yellow(`  ${line}`));
   if (done.bad.length === 0 && done.waiting) for (const line of done.detail!.split("\n")) console.log(yellow(`  Waiting for a person: ${s(line)}`));
   if (done.bad.length > 0) {
     console.log(red(`  ${plural(done.bad.length, "namespace")} did not finish cleanly:`));
@@ -574,11 +591,22 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
 
 const path = (p: string) => s(p);
 
+/** What was left out as a copy of the source, by name, and what to do about it. */
+function leftOutLines(copies: SourceCopies, locale: string, sourceLocale: string, options: StringsOptions): string[] {
+  const [one, names] = [copies.texts === 1, copies.keys.slice(0, 5)];
+  const lines = [`Left out ${plural(copies.texts, "text")} in ${s(locale)}: ${one ? "it is" : "they are"} the same as the ${s(sourceLocale)} text (${names.map(s).join(", ")}${copies.texts > names.length ? ` and ${copies.texts - names.length} more` : ""}).`];
+  if (copies.missing === 0) return [...lines, `Lefine keeps the ${one ? "translation" : "translations"} it has.`];
+  const it = copies.missing === 1 ? "it" : "them";
+  lines.push(`${s(locale)} still misses ${one ? "it" : `${copies.missing} of them`}. Translate ${it} in the file or let Lefine draft ${it}. To keep the ${s(sourceLocale)} words, save them for ${s(locale)} in Lefine.`);
+  if (options.yes || !canAsk(options)) lines.push("Until then this command ends with exit code 1.");
+  return lines;
+}
+
 /** What one namespace's preview would change, for a person to read. */
 function show(namespace: string, preview: ImportPreview, locale: string, isSource: boolean, kept: string[]): void {
   const t = preview.tally;
   console.log(
-    `    ${cyan(s(namespace))}${preview.newNamespace ? dim(" (new)") : ""}: ${green(`${num(t.created)} new`)}, ${yellow(`${num(t.updated)} changed`)}, ${dim(`${num(t.skipped)} same`)}${num(t.dropped) ? `, ${red(`${num(t.dropped)} dropped`)}` : ""}`,
+    `    ${cyan(s(namespace))}${preview.newNamespace ? dim(" (new)") : ""}: ${green(`${num(t.created)} new`)}, ${yellow(`${num(t.updated)} changed`)}, ${dim(`${num(t.skipped) - num(preview.sourceCopies?.texts)} same`)}${num(preview.sourceCopies?.texts) ? `, ${yellow(`${num(preview.sourceCopies?.texts)} left out`)}` : ""}${num(t.dropped) ? `, ${red(`${num(t.dropped)} dropped`)}` : ""}`,
   );
   for (const d of preview.dropped.slice(0, 5)) console.log(`      ${red("-")} ${s(d.key)}: ${s(d.reason)}`);
   if (preview.alreadyImported) console.log(dim(`      This exact file was already imported at ${s(preview.alreadyImported.at)}.`));

@@ -23,6 +23,8 @@ let marker: number;
 let after: (name: string, nth: number) => void;
 /** The server says how many texts a file replaces (newer servers). */
 let counts: boolean;
+/** The server names the texts it leaves out as copies of the source (newer servers). */
+let namesCopies: boolean;
 /** The most changes a preview lists. */
 let cap: number;
 /** An apply answers while the run is still going, as for a very big file. */
@@ -36,8 +38,11 @@ function preview(input: any, most = cap) {
   const yaml = input.fileName.endsWith(".yaml");
   const entries = yaml ? input.content.trim().split("\n").map((l: string) => l.split(": ")) : flat(JSON.parse(input.content));
   const rows = entries.map(([key, text]: [string, string]) => ({ key, text, known: texts[`${input.namespace}.${key}`], before: texts[`${input.namespace}.${key}`]?.[input.locale] ?? null }));
+  // As the server does: a target text of three words or more that is the source text is not imported.
+  const copy = (r: any) => input.locale !== "en" && r.text.split(" ").length >= 3 && r.known?.en === r.text;
+  const left = rows.filter((r: any) => copy(r) && r.before !== r.text).sort((a: any, b: any) => Number(Boolean(a.before)) - Number(Boolean(b.before)));
   const created = rows.filter((r: any) => !r.known);
-  const updated = rows.filter((r: any) => r.known && r.before !== r.text);
+  const updated = rows.filter((r: any) => r.known && r.before !== r.text && !copy(r));
   const items = [...created, ...updated].map((r: any) => ({ namespace: input.namespace, key: r.key, kind: r.before === null ? "added" : "edited", before: r.before, after: r.text, author: null }));
   const replaced = updated.filter((r: any) => r.before);
   return {
@@ -48,6 +53,7 @@ function preview(input: any, most = cap) {
     newNamespace: false,
     alreadyImported: null,
     ...(counts ? { replaces: { texts: replaced.length, byPeople: Math.min(1, replaced.length) } } : {}),
+    ...(namesCopies ? { sourceCopies: { texts: left.length, missing: left.filter((r: any) => !r.before).length, keys: left.map((r: any) => r.key).slice(0, 20) } } : {}),
     changes: { locales: items.length ? [{ locale: input.locale, added: 0, edited: 0, removed: 0, items: items.slice(0, most), truncated: items.length > most }] : [] },
   };
 }
@@ -58,7 +64,7 @@ beforeEach(() => {
   process.env.LEFINE_HOME = join(dir, "home");
   process.env.LEFINE_TOKEN = "lfn_test_token_value";
   process.env.LEFINE_API_URL = "http://api.test";
-  [out, err, calls, texts, marker, after, counts, cap, slow] = [[], [], [], {}, 1, () => {}, true, 200, false];
+  [out, err, calls, texts, marker, after, counts, namesCopies, cap, slow] = [[], [], [], {}, 1, () => {}, true, true, 200, false];
   console.log = (...a: unknown[]) => void out.push(a.join(" "));
   console.error = (...a: unknown[]) => void err.push(a.join(" "));
   process.exit = ((code?: number) => {
@@ -374,5 +380,80 @@ describe("a push applies only the preview it showed", () => {
     const seen = calls.slice(1).map((c) => c.name.replace("strings.", ""));
     expect(seen).toEqual(["import.preview", "import.apply", "runs.get", "import.preview", "import.apply", "runs.get"]);
     expect(out.join("\n")).toContain("Pushed 2 texts");
+  });
+});
+
+describe("texts that are still the source text", () => {
+  const COPY = "Talk to sales today";
+  beforeEach(() => {
+    texts = { "common.hello": { en: "Hello" }, "common.cta": { en: COPY }, "home.foot": { en: "Made with care here" }, "home.kept": { en: "Start free right now", de: "Jetzt starten" } };
+    file("de", { common: { hello: "Hallo", cta: COPY }, home: { foot: "Made with care here", kept: "Start free right now" } });
+  });
+
+  /** The one JSON object on stdout. The faked exit throws inside the command, which then prints that as a second one. */
+  const printed = () => JSON.parse(out[0]!);
+
+  it("CI: the rest goes in, every left-out text is counted and named, and it ends with exit 1", async () => {
+    await expect(push()).rejects.toThrow("exit:1");
+    expect(texts["common.hello"]!.de).toBe("Hallo");
+    const text = out.join("\n");
+    expect(text).toContain("common: 0 new, 1 changed, 0 same, 1 left out");
+    expect(text).toContain("Pushed 1 text in de.");
+    expect(text).toContain("Left out 3 texts in de: they are the same as the en text (common.cta, home.foot, home.kept).");
+    expect(text).toContain("de still misses 2 of them. Translate them in the file or let Lefine draft them. To keep the en words, save them for de in Lefine.");
+    expect(text).toContain("exit code 1");
+  });
+
+  it("the next push says it again instead of 'Lefine already has these texts'", async () => {
+    await expect(push()).rejects.toThrow("exit:1");
+    out = [];
+    await expect(push()).rejects.toThrow("exit:1");
+    expect(out.join("\n")).toContain("Nothing was pushed.");
+    expect(out.join("\n")).not.toContain("already has");
+  });
+
+  it("is quiet once the words are saved in Lefine, and exit 0 when the language misses none", async () => {
+    for (const k of ["common.cta", "home.foot"]) person(k, texts[k]!.en!);
+    await push();
+    const text = out.join("\n");
+    expect(text).toContain("Left out 1 text in de: it is the same as the en text (home.kept).");
+    expect(text).toContain("Lefine keeps the translation it has.");
+    expect(text).not.toContain("exit code");
+  });
+
+  it("--json carries the count and the names", async () => {
+    await expect(push({ json: true })).rejects.toThrow("exit:1");
+    expect(printed().sourceCopies).toEqual({ texts: 3, missing: 2, keys: ["common.cta", "home.foot", "home.kept"] });
+  });
+
+  it("--all, --no-overwrite and lefine import end the same way", async () => {
+    file("en", { common: { hello: "Hello", cta: COPY } });
+    file("de", { common: { hello: "Hallo", cta: COPY } });
+    await expect(push({ all: true, locale: undefined, json: true })).rejects.toThrow("exit:1");
+    expect(printed().locales.map((l: any) => [l.locale, l.sourceCopies?.missing ?? 0])).toEqual([["en", 0], ["de", 1]]);
+    out = [];
+    await expect(push({ overwrite: false })).rejects.toThrow("exit:1");
+    expect(out.join("\n")).toContain("common.cta");
+    out = [];
+    await expect(importCommand(join(dir, "locales", "de.json"), { from: "crowdin", locale: "de", project: "app_web1", dir, yes: true, overwrite: false })).rejects.toThrow("exit:1");
+    expect(out.join("\n")).toContain("common.cta");
+  });
+
+  it("in a terminal it is said, not an error", async () => {
+    const tty = [process.stdin.isTTY, process.stdout.isTTY];
+    (process.stdin as { isTTY?: boolean }).isTTY = (process.stdout as { isTTY?: boolean }).isTTY = true;
+    try {
+      await stringsPushCommand({ project: "app_web1", dir, locale: "de" }, async () => true);
+    } finally {
+      [(process.stdin as { isTTY?: boolean }).isTTY, (process.stdout as { isTTY?: boolean }).isTTY] = tty;
+    }
+    expect(out.join("\n")).toContain("Left out 3 texts in de");
+    expect(out.join("\n")).not.toContain("exit code");
+  });
+
+  it("an older server does not say: nothing is claimed, exit 0", async () => {
+    namesCopies = false;
+    await push();
+    expect(out.join("\n")).not.toContain("Left out");
   });
 });

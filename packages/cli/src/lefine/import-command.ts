@@ -11,7 +11,7 @@ import { confirm } from "@inquirer/prompts";
 import { dim, yellow } from "../utils/colors.js";
 import { fail, out } from "./auth-commands.js";
 import { safeText as s } from "./safe-text.js";
-import { canonicalLocale, openSession, pushOne, refuseToReplace, resolveTarget, type Ask, type PushResult, type StringsOptions } from "./strings-commands.js";
+import { canonicalLocale, missesTexts, openSession, pushOne, refuseToReplace, resolveTarget, type Ask, type PushResult, type StringsOptions } from "./strings-commands.js";
 import { type ExportFile, ExportError, type ImportState, readExport, TOOLS, type Tool } from "./tms-import.js";
 
 export interface ImportOptions extends StringsOptions {
@@ -154,7 +154,7 @@ export async function importCommand(path: string, options: ImportOptions, ask: A
     }
     const bad = results.some((r) => r.bad.length > 0);
     out(options.json, { applied: !bad && results.some((r) => r.applied), languages: results.map(({ bad: _, ...r }) => r), skipped, mapped: notes, leftOut: report }, () => {});
-    if (bad) process.exit(1);
+    if (bad || missesTexts(results, options)) process.exit(1);
   } catch (err) {
     fail(err instanceof ExportError ? new Error(err.message) : err, options.json);
   }
