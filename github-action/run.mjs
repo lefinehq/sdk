@@ -8,7 +8,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { accessSync, appendFileSync, constants, readFileSync, statSync } from "node:fs";
+import { accessSync, appendFileSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -177,19 +177,27 @@ function isProgram(file) {
 const isPath = (win) => (key) => (win ? key.toLowerCase() === "path" : key === "PATH");
 
 /**
- * The PATH folders the checked-out repository cannot write: empty and relative entries, entries inside `cwd` (unless that
- * holds the home folder) and any node_modules/.bin are left out.
+ * The PATH folders the checked-out repository cannot write: empty and relative entries, entries inside the repository that
+ * `cwd` belongs to (unless `cwd` holds the home folder) and any node_modules/.bin are left out.
  */
-function programFolders({ env = process.env, cwd = process.cwd(), platform = process.platform, home = homedir() }) {
+function programFolders({ env = process.env, cwd = process.cwd(), platform = process.platform, home = homedir(), exists = existsSync }) {
   const win = platform === "win32";
   const path = win ? win32 : posix;
   const inside = (outer, inner) => {
     const rel = path.relative(outer, inner);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
   };
+  const top = (start) => {
+    for (let at = start; !inside(at, home); at = path.dirname(at)) {
+      if (exists(path.join(at, ".git"))) return at;
+      if (path.dirname(at) === at) break;
+    }
+    return start;
+  };
+  const repo = top(path.resolve(cwd));
   return (env[Object.keys(env).find(isPath(win))] ?? "")
     .split(win ? ";" : ":")
-    .filter((dir) => path.isAbsolute(dir) && !/[\\/]node_modules[\\/]\.bin[\\/]?$/i.test(dir) && (!inside(cwd, dir) || inside(cwd, home)));
+    .filter((dir) => path.isAbsolute(dir) && !/[\\/]node_modules[\\/]\.bin[\\/]?$/i.test(dir) && (!inside(repo, dir) || inside(cwd, home)));
 }
 
 /** The full path of a program, looked up in programFolders only. On Windows .com and .exe files count, the ones Node starts without a shell. */

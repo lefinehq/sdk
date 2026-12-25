@@ -35,6 +35,15 @@ describe("programs of the action, real files", () => {
   it("starts nothing when the program is only in the repository", () => {
     expect(() => defaultExec("gh", [], { cwd: repo, env: { PATH: `:.:${repo}` } })).toThrow("gh was not found in PATH");
   });
+  it("runs in a subfolder of the repository: a folder elsewhere in that repository does not count", () => {
+    const mono = join(root, "mono");
+    put(join(mono, "tools"), "planted");
+    mkdirSync(join(mono, ".git"));
+    mkdirSync(join(mono, "apps/web"), { recursive: true });
+    const machine = { cwd: join(mono, "apps/web"), home: join(root, "home") };
+    expect(findProgram("gh", { env: { PATH: `${join(mono, "tools")}:${bin}` }, ...machine })).toBe(join(bin, "gh"));
+    expect(() => findProgram("gh", { env: { PATH: join(mono, "tools") }, ...machine })).toThrow("was not found in PATH");
+  });
   it("runs from a folder that holds the home folder: its programs still count", () => {
     expect(findProgram("gh", { env: { PATH: bin }, cwd: root, home: join(root, "home") })).toBe(join(bin, "gh"));
   });
