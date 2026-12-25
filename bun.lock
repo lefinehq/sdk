@@ -188,7 +188,7 @@
     },
     "packages/lefine-cli": {
       "name": "@lefine/cli",
-      "version": "0.12.2",
+      "version": "0.12.3",
       "bin": {
         "lefine": "./dist/lefine.js",
       },

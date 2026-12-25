@@ -1,5 +1,21 @@
 # @lefine/cli
 
+## 0.12.3
+
+### Patch Changes
+
+Same source as `lefine` 0.12.0. What changes in the terminal:
+
+- **Changed: `--yes` does not replace a translation any more.** `lefine strings push --yes` and `lefine import --yes` stop before they write anything when a file of a target language would replace a text that is in Lefine, and exit 1. Choose `--no-overwrite` (keep what Lefine has) or `--overwrite` (your file wins, as before). A CI job that pushes only the source language, or only new translations, needs no change.
+- `lefine strings push --all` goes on when source texts wait for a person's yes, and exits 0. In `--json`, that language has `waiting: true` and `detail`.
+- A push applies only what it showed: each namespace is previewed, shown, asked and applied on its own.
+- When asking is on in Lefine, the CLI prints the command that uses the person's yes later (`--approval <id>`).
+- `lefine init --create` stops when the workspace already has an app with that name. `--new` makes a second one.
+- `lefine doctor`, `lefine strings publish` and `lefine strings status` name the languages that still miss texts.
+- A key is never printed, and `--json` always gives one JSON object on stdout.
+
+The full list is in the `lefine` 0.12.0 changelog.
+
 ## 0.12.2
 
 ### Patch Changes
