@@ -279,6 +279,7 @@ export function checkDataStructure(
       key,
       bindingType,
       namespace,
+      fromData: true,
     });
 
     if (ctx.stats && ctx.stats.dataStructureKeys !== undefined) {

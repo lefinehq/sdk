@@ -15,7 +15,7 @@ import type { Issue } from "../analyzer/types.js";
 import type { DoctorReport } from "../doctor/index.js";
 import type { I18nDiagnostic } from "../rules/registry.js";
 import { RULE_HELP_MAP } from "../rules/categories.js";
-import { NOT_SURE_HELP, notSureMessage } from "../utils/key-mentions.js";
+import { MAYBE_MISSING_HELP, maybeMissingMessage, NOT_SURE_HELP, notSureMessage } from "../utils/key-mentions.js";
 import { fail } from "./auth-commands.js";
 import { missesLine } from "./not-live.js";
 import { safeJson, safeText } from "./safe-text.js";
@@ -102,7 +102,8 @@ export async function lefineDoctorCommand(options: DoctorCommandOptions): Promis
       ...local.diagnostics,
       ...checks,
       ...usage.missing.map((m) => server("missing-in-remote", "warning", "Coverage", `"${m}" is used in the code but has no key in Lefine: users see the raw name`, "Add it with `lefine strings push` or in Lefine (`lefine strings missing` lists them)", m)),
-      ...(gaps ?? []).map((l) => ({ ...server("incomplete-language", "warning", "Coverage", missesLine(l), RULE_HELP_MAP["incomplete-language"]), language: l.locale })),
+      ...(usage.maybeMissing.length > 0 ? [server("missing-in-remote", "info", "Coverage", maybeMissingMessage(usage.maybeMissing, asked.reader), MAYBE_MISSING_HELP)] : []),
+      ...(gaps ?? []).map((l) => ({ ...server("incomplete-language", "warning", "Coverage", missesLine(l), incompleteHelp(session.app)), language: l.locale })),
       ...usage.unused.map((u) => server("unused-remote-key", "info", "Performance", `${u.namespace}.${u.key} is in Lefine but the code never uses it`, "Remove it with `lefine strings unused --delete` (a person approves it in Lefine)", u.key, u.namespace)),
       ...(usage.notSureTotal > 0 ? [server("unused-remote-key", "info", "Performance", notSureMessage(usage.notSureTotal, asked.skipped[0]), NOT_SURE_HELP)] : []),
     ];

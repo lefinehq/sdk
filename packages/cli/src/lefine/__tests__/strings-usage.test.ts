@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Issue } from "../../analyzer/types.js";
 import { lefineDoctorCommand } from "../doctor-command.js";
+import { stringsCheckCommand } from "../strings-commands.js";
 import { stringsMissingCommand, stringsUnusedCommand, toPattern, usageQuery } from "../strings-usage.js";
 
 const realFetch = globalThis.fetch;
@@ -297,6 +298,63 @@ describe("lefine strings missing", () => {
     expect(out).toContain("1 names in the code have no key in Lefine");
     expect(out).toContain("nav.gone");
     expect(out).not.toContain("footer.links");
+  });
+
+  // A real site, 2026-12-25: nine product names and links in the footer were "missing keys", and `strings check` failed on them.
+  const FOOTER = `export function Footer({ links }) {
+  const t = useStrings("footer");
+  const products = [{ label: "Acme", href: "/acme" }, { label: "Better I18N", href: "/better" }, { label: "links.a", href: "/a" }];
+  return products.map((p) => <a key={p.href} title={t("links.b")}>{p.label}</a>);
+}
+`;
+  const src = (content: string) => {
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src/footer.tsx"), content);
+  };
+  const missing = async () => {
+    logs = [];
+    await stringsMissingCommand({ ...opts, json: true });
+    return JSON.parse(logs.find((l) => l.startsWith("{"))!);
+  };
+
+  it("a plain label is not a missing key: nothing reads a key's name from it", async () => {
+    src(FOOTER);
+    expect(await missing()).toMatchObject({ missingTotal: 0, missing: [], notSure: [] });
+  });
+
+  it("not sure when the code reads names at run time: said, not an error; text no key is called stays out", async () => {
+    src(FOOTER.replace("{p.label}", "{t(p.label)}"));
+    expect(await missing()).toMatchObject({ missingTotal: 0, missing: [], notSure: ["footer.Acme"] });
+    logs = [];
+    await stringsMissingCommand(opts);
+    expect(logs.join("\n")).toContain("Not sure if 1 text is a key (footer.Acme): it stands in an object, and the code reads a key's name at run time (src/footer.tsx:4 t(p.label)). Plain texts need nothing.");
+    logs = [];
+    await lefineDoctorCommand({ ...opts, json: true, threshold: "0" });
+    const report = JSON.parse(logs.find((l) => l.trimStart().startsWith("{"))!);
+    const about = report.diagnostics.filter((d: { rule: string }) => d.rule === "missing-in-remote");
+    expect(about).toHaveLength(1);
+    expect(about[0]).toMatchObject({ severity: "info", help: "Plain texts need nothing. A key needs its text in Lefine" });
+    expect(report.missingTotal).toBe(0);
+  }, 30_000);
+
+  it("the same name in a t() call is a key, and missing", async () => {
+    src(FOOTER.replace('t("links.b")', 't("Acme")'));
+    await expect(missing()).rejects.toThrow("exit:1");
+    expect(JSON.parse(logs.find((l) => l.startsWith("{"))!)).toMatchObject({ missing: ["footer.Acme"], notSure: [] });
+  });
+
+  it("strings check does not fail on a plain label, and still does on a key that is not in the file", async () => {
+    mkdirSync(join(dir, "locales"), { recursive: true });
+    writeFileSync(join(dir, "locales/en.json"), JSON.stringify({ footer: { links: { a: "A", b: "B" } } }));
+    const code = async () => {
+      logs = [];
+      await stringsCheckCommand({ ...opts, json: true, file: join(dir, "locales/en.json") }).catch(() => {});
+      return JSON.parse(logs.find((l) => l.startsWith("{"))!).problems.filter((p: { source: string }) => p.source === "code").map((p: { key: string }) => p.key);
+    };
+    src(FOOTER);
+    expect(await code()).toEqual([]);
+    src(FOOTER.replace('t("links.b")', 't("links.gone")'));
+    expect(await code()).toEqual(["footer.links.gone"]);
   });
 
   it("all there: exit 0", async () => {

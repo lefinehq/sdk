@@ -735,7 +735,8 @@ export async function stringsCheckCommand(options: CheckStringsOptions): Promise
       }
     }
     const source = readSource(target, options);
-    const metrics = getSummary(issues, source.messages, false);
+    // `{ label: "Acme" }` is a plain text as often as a key: not a problem that fails a build. `lefine doctor` names those.
+    const metrics = getSummary(issues.filter((i) => !i.fromData), source.messages, false);
     for (const [ns, entries] of Object.entries(metrics.missing)) {
       for (const entry of entries) {
         problems.push({

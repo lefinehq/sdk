@@ -85,13 +85,13 @@ Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace":
 ```sh
 lefine strings check
 ```
-Runs the server checks (placeholders, ICU plurals, markup) and scans your code for keys missing from the source file. Problems are grouped by key.
+Runs the server checks (placeholders, ICU plurals, markup) and scans your code for keys missing from the source file. Problems are grouped by key. A plain text in an object (`{ label: "Pricing" }`) is not one of them.
 
 ```sh
 lefine strings unused
 lefine strings missing
 ```
-`unused` lists keys in Lefine that your code never uses. `--ci` exits 1 when there is one, `--delete` removes them after a person approves it in Lefine. `missing` lists names in your code that have no key in Lefine. Both take `--namespace <name>`.
+`unused` lists keys in Lefine that your code never uses. `--ci` exits 1 when there is one, `--delete` removes them after a person approves it in Lefine. `missing` lists names in your code that have no key in Lefine. A text in an object that can be a key or a plain text is "not sure", and does not change the exit code. Both take `--namespace <name>`.
 
 ```sh
 lefine strings publish

@@ -9,7 +9,7 @@ import type { Issue } from "../analyzer/types.js";
 import { bold, cyan, dim, green, red, yellow } from "../utils/colors.js";
 import { fail, openInBrowser, out } from "./auth-commands.js";
 import { callWithApproval, type OpClient } from "./client.js";
-import { endsWithName, isMentioned, NOT_SURE_HELP, notSureMessage, quotedTextsIn } from "../utils/key-mentions.js";
+import { endsWithName, isMentioned, MAYBE_MISSING_HELP, maybeMissingMessage, NOT_SURE_HELP, notSureMessage, quotedTextsIn } from "../utils/key-mentions.js";
 import { confirmOrExplain, loadAnalyzer, openSession, resolveTarget, type Ask, type StringsOptions } from "./strings-commands.js";
 import { rerunWith } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
@@ -28,6 +28,10 @@ export interface UsageQuery {
   guesses: string[];
   /** Calls that can read any key: t(item.key), or a pattern over the limits. While there is one, no key is surely unused. */
   skipped: string[];
+  /** Names from `{ label: "Acme" }` that no t("...") says, with the text that stands there: a key or a plain text. */
+  labels: Array<{ name: string; text: string }>;
+  /** The first call that could read such a name: t(item.label), also under a known namespace. None: the labels are plain texts. */
+  reader?: string;
 }
 
 export interface KeyUsage {
@@ -43,6 +47,8 @@ export interface KeyUsage {
 export interface SettledUsage extends KeyUsage {
   notSureTotal: number;
   notSure: KeyUsage["unused"];
+  /** Texts like `{ label: "acme" }` with no key in Lefine: plain texts, or keys that are missing. Not in `missing`. */
+  maybeMissing: string[];
 }
 
 /** `plans.${id}.name` → `plans.*.name`; null when nothing but `*` and dots is left (it would match every key). */
@@ -63,12 +69,16 @@ export function usageQuery(issues: Issue[], rootDir?: string): UsageQuery {
   const loose = new Set<string>();
   const guesses = new Set<string>();
   const skipped = new Set<string>();
+  const labels = new Map<string, string>();
+  let reader: string | undefined;
   const fits = (p: string) => p.length <= USAGE_LIMITS.patternChars && (p.match(/\*/g) ?? []).length <= USAGE_LIMITS.patternStars;
   for (const issue of issues) {
     const bound = issue.bindingType === "bound-scoped" && !!issue.namespace;
     if (bound) prefixes.add(issue.namespace!);
     if (issue.anyKey) {
-      if (!bound) skipped.add(`${rootDir ? relative(rootDir, issue.file) : issue.file}:${issue.line} ${issue.text}`);
+      const where = `${rootDir ? relative(rootDir, issue.file) : issue.file}:${issue.line} ${issue.text}`;
+      reader ??= where;
+      if (!bound) skipped.add(where);
       continue;
     }
     if (issue.isDynamic) {
@@ -82,13 +92,15 @@ export function usageQuery(issues: Issue[], rootDir?: string): UsageQuery {
       continue;
     }
     if (!issue.key) continue;
-    if (issue.bindingType === "unknown-scoped") guesses.add(issue.key);
+    if (issue.fromData) labels.set(issue.key, issue.text);
+    else if (issue.bindingType === "unknown-scoped") guesses.add(issue.key);
     else codeKeys.add(issue.key);
     if (issue.bindingType === "unknown-scoped" || issue.bindingType === "unbound") loose.add(issue.key);
   }
   for (const name of codeKeys) guesses.delete(name);
-  // The guesses go as names too: the server finds `title` in every namespace without a pattern per name.
-  return { codeKeys: [...codeKeys, ...guesses], patterns: [...patterns], prefixes: [...prefixes], loose: [...loose], guesses: [...guesses], skipped: [...skipped] };
+  for (const name of [...codeKeys, ...guesses]) labels.delete(name);
+  // The guesses and the labels go as names too: the server finds `title` in every namespace without a pattern per name.
+  return { codeKeys: [...codeKeys, ...guesses, ...labels.keys()], patterns: [...patterns], prefixes: [...prefixes], loose: [...loose], guesses: [...guesses], skipped: [...skipped], labels: [...labels].map(([name, text]) => ({ name, text })), ...(reader ? { reader } : {}) };
 }
 
 function checkLimits(q: UsageQuery): void {
@@ -128,12 +140,15 @@ async function compared(ops: OpClient, appId: string, q: UsageQuery, namespace?:
  */
 export async function keyUsage(ops: OpClient, appId: string, q: UsageQuery, rootDir: string, namespace?: string): Promise<SettledUsage> {
   const found = await compared(ops, appId, q, namespace);
-  const guesses = new Set(q.guesses);
+  const labels = new Map(q.labels.map((l) => [l.name, l.text]));
+  const guesses = new Set([...q.guesses, ...labels.keys()]);
   const missing = found.missing.filter((m) => !guesses.has(m));
+  // Without a call that reads a name from data they are plain texts, and so is one no key is called ("Better I18N", an address).
+  const maybeMissing = q.reader ? found.missing.filter((m) => /^[\w-]+(?:[.:][\w-]+)*$/.test(labels.get(m) ?? "")) : [];
   const loose = new Set(q.loose);
   const left = found.unused.filter((u) => !endsWithName(`${u.namespace}.${u.key}`, loose));
   const read = found.unused.length - left.length;
-  const settled = { ...found, used: found.used + read, missing, missingTotal: found.missingTotal - (found.missing.length - missing.length) };
+  const settled = { ...found, used: found.used + read, missing, maybeMissing, missingTotal: found.missingTotal - (found.missing.length - missing.length) };
   if (q.skipped.length > 0) return { ...settled, unused: [], unusedTotal: 0, notSure: left, notSureTotal: found.unusedTotal - read };
   const quoted = left.length > 0 ? quotedTextsIn(rootDir) : new Set<string>();
   const notSure = left.filter((u) => isMentioned(quoted, u.namespace, u.key));
@@ -247,8 +262,8 @@ export async function stringsUnusedCommand(options: UsageOptions, deps: UsageDep
 
 export async function stringsMissingCommand(options: UsageOptions, deps: UsageDeps = {}): Promise<void> {
   try {
-    const { session, usage, files } = await run("missing", options, deps);
-    out(options.json, { missingTotal: usage.missingTotal, missing: usage.missing, keys: usage.keys }, () => {
+    const { session, usage, q, files } = await run("missing", options, deps);
+    out(options.json, { missingTotal: usage.missingTotal, missing: usage.missing, notSure: usage.maybeMissing, keys: usage.keys }, () => {
       console.log();
       if (usage.missingTotal === 0) console.log(`  ${green("✓")} Every key the code names exists in ${bold(s(session.app.name))} (${files} files).`);
       else {
@@ -256,6 +271,7 @@ export async function stringsMissingCommand(options: UsageOptions, deps: UsageDe
         for (const m of usage.missing) console.log(`    ${red("-")} ${s(m)}`);
         console.log(dim("    Add them with `lefine strings push`, or in Lefine."));
       }
+      if (usage.maybeMissing.length > 0) console.log(yellow(`  ${s(maybeMissingMessage(usage.maybeMissing, q.reader))}. ${MAYBE_MISSING_HELP}`));
       console.log();
     });
     if (usage.missingTotal > 0) process.exit(1);

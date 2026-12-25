@@ -24,6 +24,8 @@ export interface Issue {
   pattern?: string; // For dynamic keys: the pattern like 'plans.${x}.name'
   /** t(item.key): the name is worked out at run time, so it can be any key of `namespace`, or of the whole app. Has no `key`. */
   anyKey?: boolean;
+  /** `{ label: "Acme" }`: a key's name only when some t() reads it from there, else a plain text. `text` is what stands there. */
+  fromData?: true;
 }
 
 export type NamespaceBindingType =

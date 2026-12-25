@@ -66,3 +66,8 @@ export function endsWithName(full: string, names: ReadonlySet<string>): boolean 
 export const notSureMessage = (count: number, reason?: string): string =>
   `Not sure if ${count === 1 ? "1 key is" : `${count} keys are`} used: ${reason ? `the code works out a key's name at run time (${reason})` : "the scan saw no t() call for them, but their names stand in the code"}`;
 export const NOT_SURE_HELP = "Keep them. The scan cannot see every use";
+
+/** `{ label: "acme" }` with no key of that name, while some t() reads a name from data. One line for all of them. */
+export const maybeMissingMessage = (names: string[], reader?: string): string =>
+  `Not sure if ${names.length === 1 ? "1 text is a key" : `${names.length} texts are keys`} (${names.slice(0, 3).join(", ")}${names.length > 3 ? ` and ${names.length - 3} more` : ""}): ${names.length === 1 ? "it stands" : "they stand"} in an object, and the code reads a key's name at run time (${reader ?? "t(...)"})`;
+export const MAYBE_MISSING_HELP = "Plain texts need nothing. A key needs its text in Lefine";
