@@ -118,7 +118,7 @@ const TOOLS: LocalTool[] = [
           locale: { type: "string", description: "Language of files that do not say (default: the app's source language)." },
           namespace: { type: "string", description: "Namespace for a file named for its language." },
           dryRun: { type: "boolean", description: "Default true. false writes (through the server, which may ask a person first)." },
-          confirmPlan: { type: "string", description: "Optional: the plan id the dry run gave; a stale one stops the import. It is not an approval." },
+          confirmPlan: { type: "string", description: "The plan id the dry run gave; a stale one stops the import. Needed when the import replaces translations that are in Lefine: show the person which ones first. It is not an approval." },
         },
         required: ["path"],
         additionalProperties: false,
