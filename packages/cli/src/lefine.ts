@@ -137,8 +137,9 @@ projectOptions(strings.command("push").description("Show what would change, then
   .option("--namespace <name>", "For a YAML, XLIFF, XML or .properties file: its namespace (default: the file's name)")
   .option("--locale <code>", "The file's language (default: the source). Another language sets its translations")
   .option("--all [folder]", "Every language file in the folder (default: <output>): de.json or i18next's de/common.json. Source first")
-  .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
+  // --overwrite first: declared after its --no- form, commander turns it on when neither is given.
   .option("--overwrite", "With --yes: also replace translations that are in Lefine. --yes alone stops at them")
+  .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
   .option("-y, --yes", "Apply without asking (required in CI). It does not replace a translation")
   .action((options) => stringsPushCommand(options));
 
@@ -226,8 +227,9 @@ projectOptions(
   .option("--include-fuzzy", "PO entries marked fuzzy (needs review in the tool) come in as reviewed instead of being left out")
   .option("--namespace <name>", "Namespace for keys with no dot in them (default common)")
   .option("--state <state>", "For a format with no review state: reviewed (default) or approved (an export made with the tool's approved-only filter)")
-  .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
+  // --overwrite first: declared after its --no- form, commander turns it on when neither is given.
   .option("--overwrite", "With --yes: also replace translations that are in Lefine. --yes alone stops at them")
+  .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
   .option("-y, --yes", "Apply without asking (required in CI). It does not replace a translation")
   .action((path, options) => importCommand(path, options));
 
