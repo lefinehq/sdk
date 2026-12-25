@@ -227,6 +227,8 @@ export interface PushOptions extends StringsOptions, SourceFileOptions {
    * (`--overwrite`): translations are replaced without a person's yes in the terminal, which `--yes` alone does not do.
    */
   overwrite?: boolean;
+  /** `--include-same`: a translation that is the source text unchanged (a product name, a quote) goes in instead of being left out. */
+  includeSame?: boolean;
 }
 
 /** Files Lefine reads besides JSON (#77). The CLI sends them as they are; the API's own parsers read them. */
@@ -415,7 +417,9 @@ export interface PushFile {
 }
 
 /** One import per namespace: top-level keys of a JSON file, or the whole of another format's file. push-parts.ts puts them together. */
-function importInputs(session: Session, { source, other, state }: PushFile): ImportFileInput[] {
+function importInputs(session: Session, { source, other, state }: PushFile, options: PushOptions): ImportFileInput[] {
+  const same = options.includeSame === true && !isSourceLocale(session, source.locale);
+  if (same && other) throw new Error(`--include-same works with JSON files. ${path(source.path)} is another format: push it without the option, then save those texts in Lefine.`);
   const inputs = other ? [other] : [];
   for (const [namespace, value] of Object.entries(source.messages)) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -428,6 +432,7 @@ function importInputs(session: Session, { source, other, state }: PushFile): Imp
       fileName: `${namespace}.json`,
       content: JSON.stringify(value),
       ...(state && !isSourceLocale(session, source.locale) ? { state } : {}),
+      ...(same ? { includeSame: true as const } : {}),
     });
   }
   return inputs;
@@ -446,7 +451,7 @@ const readAs = (session: Session, locale: string, options: PushOptions, state?: 
  */
 export async function refuseToReplace(session: Session, files: PushFile[], options: PushOptions): Promise<void> {
   if (!options.yes || options.overwrite !== undefined) return;
-  const inputs = files.map((f) => importInputs(session, f));
+  const inputs = files.map((f) => importInputs(session, f, options));
   // One part: pushOne looks at it before it writes anything.
   if (inputs.flat().length < 2) return;
   const total: Replaced = { texts: 0, byPeople: 0 };
@@ -500,7 +505,7 @@ async function runEnd(session: Session, run: Run): Promise<Run> {
  */
 export async function pushOne(session: Session, source: PushSource, other: ImportFileInput | null, options: PushOptions, ask: Ask, state?: "reviewed" | "approved"): Promise<PushResult> {
   const isSource = isSourceLocale(session, source.locale);
-  const todo = partsOf(session, importInputs(session, { source, other, state }), options);
+  const todo = partsOf(session, importInputs(session, { source, other, state }, options), options);
   const kept = { texts: 0, keys: [] as string[] };
   const copies: SourceCopies = { texts: 0, missing: 0, keys: [] };
   const previews: ImportPreview[] = [];
@@ -579,7 +584,7 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
         throw new Error(`${sent.length === 0 ? "Nothing was pushed." : `${notPushed}.${where(i + 1)}`} ${refusal(r, replacedKeys([preview]), Boolean(state))}${readAs(session, source.locale, options, state)}`);
       }
     }
-    const which = todo.length > 1 ? ` to ${s(whole.namespace)} (${i + 1} of ${todo.length})` : "";
+    const which = todo.length > 1 ? ` to ${s(part.single.length === 1 ? part.single[0]!.namespace : whole.namespace)} (${i + 1} of ${todo.length})` : "";
     if (!(await confirmOrExplain(isSource ? `Apply these changes${which}?` : `Apply the ${s(source.locale)} changes${which}?`, options, ask))) {
       if (!options.json) console.log(sent.length === 0 ? "  Cancelled. Nothing was changed." : `  Cancelled.${where(todo.length)}`);
       return result(false);
@@ -629,7 +634,7 @@ function leftOutLines(copies: SourceCopies, locale: string, sourceLocale: string
   const lines = [`Left out ${plural(copies.texts, "text")} in ${s(locale)}: ${one ? "it is" : "they are"} the same as the ${s(sourceLocale)} text (${names.map(s).join(", ")}${copies.texts > names.length ? ` and ${copies.texts - names.length} more` : ""}).`];
   if (copies.missing === 0) return [...lines, `Lefine keeps the ${one ? "translation" : "translations"} it has.`];
   const it = copies.missing === 1 ? "it" : "them";
-  lines.push(`${s(locale)} still misses ${one ? "it" : `${copies.missing} of them`}. Translate ${it} in the file or let Lefine draft ${it}. To keep the ${s(sourceLocale)} words, save them for ${s(locale)} in Lefine.`);
+  lines.push(`${s(locale)} still misses ${one ? "it" : `${copies.missing} of them`}. Translate ${it} in the file or let Lefine draft ${it}. To keep the ${s(sourceLocale)} words, push again with --include-same.`);
   if (options.yes || !canAsk(options)) lines.push("Until then this command ends with exit code 1.");
   return lines;
 }
@@ -818,7 +823,7 @@ export async function stringsPublishCommand(options: StringsOptions & { approval
     // change or a digest, there is nothing to say yes to.
     if (preview.blocker?.startsWith(NOTHING_TO_PUBLISH) || (!preview.blocker && changed === 0 && !preview.digest)) {
       // The moment a person thinks the app is finished: say what still misses.
-      const gaps = notLiveLines(preview);
+      const gaps = notLiveLines(preview, session.app);
       out(options.json, { published: false, reason: "nothing to publish", ...notLiveJson(preview) }, () => {
         console.log(`  Nothing to publish: every ${gaps.length > 0 ? "text that is ready" : "language"} is already live.`);
         for (const line of gaps) console.log(line);
@@ -885,7 +890,7 @@ export async function stringsPublishCommand(options: StringsOptions & { approval
         if (run.failure) console.log(red(`    ${s(run.failure.reason)} ${s(run.failure.fixAction)}`));
       }
       // A missing translation is not a failed publish: said, and the exit code stays. A failed one is not live at all.
-      if (!failed) for (const line of notLiveLines(answer)) console.log(line);
+      if (!failed) for (const line of notLiveLines(answer, session.app)) console.log(line);
       console.log();
     });
     if (!verified) process.exit(1);
@@ -916,7 +921,7 @@ export async function stringsStatusCommand(options: StringsOptions): Promise<voi
       console.log(
         `  CDN: ${checks.length === 0 ? "no check yet" : bad.length === 0 ? green("all locales verified") : red(`${bad.map((c) => s(c.locale)).join(", ")} not verified`)}`,
       );
-      for (const line of notLiveLines(preview)) console.log(line);
+      for (const line of notLiveLines(preview, session.app)) console.log(line);
       console.log();
     });
   } catch (err) {

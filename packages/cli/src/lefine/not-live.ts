@@ -4,7 +4,7 @@
  */
 
 import { safeText as s } from "./safe-text.js";
-import type { IncompleteLanguage } from "./types.js";
+import type { AppSummary, IncompleteLanguage } from "./types.js";
 
 const count = (v: unknown): number => (Number.isFinite(Number(v)) ? Number(v) : 0);
 
@@ -19,11 +19,23 @@ export function missesLine(l: IncompleteLanguage): string {
   return `${s(l.locale)} misses ${texts(missing)} of ${of}${keys.length > 0 ? `: ${keys.map(s).join(", ")}${more > 0 ? ` and ${more} more` : ""}` : ""}`;
 }
 
+/**
+ * What a visitor sees where a translation is missing, and how to show the source text there. Nothing when the server does not
+ * say. A real site, 2026-12-25: an app from the CLI had the switch off, and a page showed "product.market1_source".
+ */
+export function visitorsSee(app: Pick<AppSummary, "id" | "sourceLocale" | "cdn">): string[] {
+  const on = app.cdn?.fallbackToSource;
+  if (typeof on !== "boolean") return [];
+  if (on) return [`Until then a release serves the ${s(app.sourceLocale)} text there.`];
+  const input = JSON.stringify({ appId: app.id, enabled: true });
+  return [`Visitors see the key's name there, not the ${s(app.sourceLocale)} text. To show the text, turn on "Fill missing translations with the source language" for the app in Lefine, or run this. Then publish again:`, `  npx lefine run strings.apps.setCdnFallback --input '${s(input)}'`];
+}
+
 /** The lines for a terminal; none when the server names no language. */
-export function notLiveLines(answer: { incomplete?: IncompleteLanguage[]; notChecked?: string }): string[] {
+export function notLiveLines(answer: { incomplete?: IncompleteLanguage[]; notChecked?: string }, app: AppSummary): string[] {
   const languages = Array.isArray(answer.incomplete) ? answer.incomplete : [];
   return [
-    ...(languages.length > 0 ? ["  Not live yet:", ...languages.map((l) => `    ${missesLine(l)}`)] : []),
+    ...(languages.length > 0 ? ["  Not live yet:", ...languages.map((l) => `    ${missesLine(l)}`), ...visitorsSee(app).map((line) => `  ${line}`)] : []),
     ...(answer.notChecked ? [`  ${s(answer.notChecked)}`] : []),
   ];
 }

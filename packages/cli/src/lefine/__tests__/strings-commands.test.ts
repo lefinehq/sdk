@@ -73,7 +73,7 @@ function opsServer(handlers: Record<string, (input: any, n: number) => unknown>,
       return new Response(JSON.stringify({ ok: false, error: { code: "APPROVAL_REQUIRED", message: "A person must approve this" }, approval: APPROVAL }), { status: 428 });
     }
     counts[name] = (counts[name] ?? 0) + 1;
-    const result = name === "strings.apps.list" ? { items: [APP] } : handlers[name]?.(body.input, counts[name]!);
+    const result = name === "strings.apps.list" && !handlers[name] ? { items: [APP] } : handlers[name]?.(body.input, counts[name]!);
     if (result && typeof result === "object" && "error" in result) {
       return new Response(JSON.stringify({ ok: false, error: (result as any).error }), { status: 403 });
     }
@@ -497,6 +497,24 @@ describe("lefine strings publish", () => {
     approvalAnswers = ["approved"];
     await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
     expect(jsonLine()).toMatchObject({ published: true, verified: true, incomplete });
+  });
+
+  it("says what a visitor sees where a translation is missing, and how to show the source text there", async () => {
+    const publishWith = async (cdn?: object) => {
+      logs.length = 0;
+      approvalAnswers = ["approved"];
+      opsServer({ "strings.apps.list": () => ({ items: [{ ...APP, ...(cdn ? { cdn } : {}) }] }), "strings.releases.preview": () => preview, "strings.releases.publish": () => ({ ...RUN("succeeded"), incomplete: [gap] }) });
+      await stringsPublishCommand({ ...target(), yes: true }, quick);
+      return logs.join("\n");
+    };
+    const off = await publishWith({ enabled: true, fallbackToSource: false });
+    expect(off).toContain("Visitors see the key's name there, not the en text.");
+    expect(off).toContain(`npx lefine run strings.apps.setCdnFallback --input '{"appId":"app_web1","enabled":true}'`);
+    const on = await publishWith({ enabled: true, fallbackToSource: true });
+    expect(on).toContain("Until then a release serves the en text there.");
+    expect(on).not.toContain("key's name");
+    // An older server does not say: neither is claimed.
+    expect(await publishWith()).not.toMatch(/key's name|serves the en text/);
   });
 
   it("says when the server could not check it", async () => {

@@ -402,7 +402,7 @@ describe("texts that are still the source text", () => {
     expect(text).toContain("common: 0 new, 1 changed, 0 same, 1 left out");
     expect(text).toContain("Pushed 1 text in de.");
     expect(text).toContain("Left out 3 texts in de: they are the same as the en text (common.cta, home.foot, home.kept).");
-    expect(text).toContain("de still misses 2 of them. Translate them in the file or let Lefine draft them. To keep the en words, save them for de in Lefine.");
+    expect(text).toContain("de still misses 2 of them. Translate them in the file or let Lefine draft them. To keep the en words, push again with --include-same.");
     expect(text).toContain("exit code 1");
   });
 

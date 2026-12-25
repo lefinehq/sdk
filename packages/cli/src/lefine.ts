@@ -140,6 +140,7 @@ projectOptions(strings.command("push").description("Show what would change, then
   // --overwrite first: declared after its --no- form, commander turns it on when neither is given.
   .option("--overwrite", "With --yes: also replace translations that are in Lefine. --yes alone stops at them")
   .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
+  .option("--include-same", "Also take a translation that is the source text unchanged (a product name, a quote). Left out otherwise, and named")
   .option("-y, --yes", "Apply without asking (required in CI). It does not replace a translation")
   .action((options) => stringsPushCommand(options));
 
@@ -230,6 +231,7 @@ projectOptions(
   // --overwrite first: declared after its --no- form, commander turns it on when neither is given.
   .option("--overwrite", "With --yes: also replace translations that are in Lefine. --yes alone stops at them")
   .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
+  .option("--include-same", "Also take a translation that is the source text unchanged (a product name, a quote). Left out otherwise, and named")
   .option("-y, --yes", "Apply without asking (required in CI). It does not replace a translation")
   .action((path, options) => importCommand(path, options));
 

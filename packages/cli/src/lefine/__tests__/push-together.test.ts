@@ -21,6 +21,8 @@ let marker: number;
 let every: boolean;
 /** It honours `overwrite: false`. */
 let keeps: boolean;
+/** It knows `includeSame`. */
+let includes: boolean;
 /** Namespaces with a source text that waits for a person. */
 let waiting: Set<string>;
 
@@ -33,7 +35,7 @@ const rowsOf = (input: any): Row[] =>
 function preview(input: any) {
   const rows = rowsOf(input);
   const kept = rows.filter((r) => input.overwrite === false && keeps && r.before && r.before !== r.text);
-  const copies = rows.filter((r) => input.locale !== "en" && r.text.split(" ").length >= 3 && texts[`${r.ns}.${r.key}`]?.en === r.text);
+  const copies = rows.filter((r) => !(input.includeSame && includes) && input.locale !== "en" && r.text.split(" ").length >= 3 && texts[`${r.ns}.${r.key}`]?.en === r.text);
   const writes = rows.filter((r) => r.before !== r.text && !kept.includes(r) && !copies.includes(r));
   const count = (all: Row[]) => {
     const [w, n] = [all.filter((r) => writes.includes(r)), all.length];
@@ -71,7 +73,7 @@ beforeEach(() => {
   process.env.LEFINE_HOME = join(dir, "home");
   process.env.LEFINE_TOKEN = "lfn_test_token_value";
   process.env.LEFINE_API_URL = "http://api.test";
-  [out, calls, texts, marker, every, keeps, waiting] = [[], [], {}, 1, true, true, new Set()];
+  [out, calls, texts, marker, every, keeps, includes, waiting] = [[], [], {}, 1, true, true, true, new Set()];
   console.log = (...a: unknown[]) => void out.push(a.join(" "));
   console.error = (...a: unknown[]) => void out.push(a.join(" "));
   process.exit = ((code?: number) => {
@@ -85,6 +87,7 @@ beforeEach(() => {
     const ok = (data: unknown) => Response.json({ ok: true, data });
     if (name === "strings.apps.list") return ok({ items: [APP] });
     if (name.startsWith("strings.import.") && input.namespace === "*" && !every) return no("BAD_INPUT", "namespace: letters, digits, dot, dash or underscore", 400);
+    if (name.startsWith("strings.import.") && input.namespace !== "*" && input.includeSame) return no("BAD_INPUT", 'includeSame works with namespace "*" only', 400);
     if (name === "strings.import.preview") {
       const { writes: _, ...shown } = preview(input);
       return ok(shown);
@@ -185,6 +188,63 @@ describe("many namespaces", () => {
     await expect(push()).rejects.toThrow("exit:1");
     expect(out.join("\n")).toContain("a: 0 new, 0 changed, 0 same, 1 left out");
     expect(out.join("\n")).toContain("Left out 1 text in de: it is the same as the en text (a.x).");
+  });
+
+  it("--include-same pushes them as the translation; the source file goes as always", async () => {
+    file("en", { ...EN, a: { x: "Grand View Research" } });
+    file("de", { ...DE, a: { x: "Grand View Research" } });
+    await push({ includeSame: true });
+    expect(texts["a.x"]).toEqual({ en: "Grand View Research", de: "Grand View Research" });
+    expect(out.join("\n")).not.toContain("Left out");
+    expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => [c.input.locale, c.input.includeSame])).toEqual([["en", undefined], ["de", true]]);
+  });
+
+  it("--include-same with one namespace, or asked per namespace, still sends the option in a call that knows it", async () => {
+    texts = { "a.x": { en: "Grand View Research" }, "b.x": { en: "Two" } };
+    writeFileSync(join(dir, "one.json"), JSON.stringify({ a: { x: "Grand View Research" } }));
+    await stringsPushCommand({ project: "app_web1", dir, file: join(dir, "one.json"), locale: "de", yes: true, includeSame: true });
+    expect(texts["a.x"]!.de).toBe("Grand View Research");
+
+    delete texts["a.x"]!.de;
+    writeFileSync(join(dir, "two.json"), JSON.stringify({ a: { x: "Grand View Research" }, b: { x: "Zwei" } }));
+    const asked: string[] = [];
+    const tty = [process.stdin.isTTY, process.stdout.isTTY];
+    [process.stdin.isTTY, process.stdout.isTTY] = [true, true];
+    try {
+      await stringsPushCommand({ project: "app_web1", dir, file: join(dir, "two.json"), locale: "de", includeSame: true }, async (q: { message: string }) => (asked.push(q.message), true));
+    } finally {
+      [process.stdin.isTTY, process.stdout.isTTY] = tty as [boolean, boolean];
+    }
+    expect(asked).toEqual(["Apply the de changes to a (1 of 2)?", "Apply the de changes to b (2 of 2)?"]);
+    expect([texts["a.x"]!.de, texts["b.x"]!.de]).toEqual(["Grand View Research", "Zwei"]);
+  });
+
+  it("--include-same never goes on without it: an older server, or a file that is not JSON, is an error and writes nothing", async () => {
+    file("en", { ...EN, a: { x: "Grand View Research" } });
+    file("de", { ...DE, a: { x: "Grand View Research" } });
+    every = false;
+    await expect(push({ includeSame: true })).rejects.toThrow("exit:1");
+    expect(out.join("\n")).toContain("This Lefine server did not take the texts with --include-same, and none of them was pushed.");
+    expect(imports("apply")).toEqual([]);
+
+    // One that takes "*" but not the option: German stops, and is not pushed without the text.
+    [every, includes, out] = [true, false, []];
+    await expect(push({ includeSame: true })).rejects.toThrow("exit:1");
+    expect(out.join("\n")).toContain("did not take the texts with --include-same");
+    expect(imports("apply")).toEqual(["en *"]);
+
+    // One that does not say it keeps the texts: with one namespace too, an error and not the same call again and again.
+    [includes, keeps, out] = [true, false, []];
+    texts = { "a.x": { en: "Grand View Research", de: "Mia sagt eins" } };
+    writeFileSync(join(dir, "one.json"), JSON.stringify({ a: { x: "Grand View Research" } }));
+    await expect(stringsPushCommand({ project: "app_web1", dir, file: join(dir, "one.json"), locale: "de", yes: true, includeSame: true, overwrite: false })).rejects.toThrow("exit:1");
+    expect(out.join("\n")).toContain("did not say that it keeps the texts it has");
+    expect(texts["a.x"]!.de).toBe("Mia sagt eins");
+
+    writeFileSync(join(dir, "de.yaml"), "x: Grand View Research\n");
+    out = [];
+    await expect(stringsPushCommand({ project: "app_web1", dir, file: join(dir, "de.yaml"), namespace: "a", locale: "de", yes: true, includeSame: true })).rejects.toThrow("exit:1");
+    expect(out.join("\n")).toContain("--include-same works with JSON files.");
   });
 
   it("go one by one to a server that does not take them together, after one try", async () => {

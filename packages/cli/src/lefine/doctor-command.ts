@@ -17,11 +17,11 @@ import type { I18nDiagnostic } from "../rules/registry.js";
 import { RULE_HELP_MAP } from "../rules/categories.js";
 import { MAYBE_MISSING_HELP, maybeMissingMessage, NOT_SURE_HELP, notSureMessage } from "../utils/key-mentions.js";
 import { fail } from "./auth-commands.js";
-import { missesLine } from "./not-live.js";
+import { missesLine, visitorsSee } from "./not-live.js";
 import { safeJson, safeText } from "./safe-text.js";
 import { openSession, resolveTarget, type StringsOptions } from "./strings-commands.js";
 import { keyUsage, usageQuery } from "./strings-usage.js";
-import type { CheckPage, IncompleteLanguage, ReleasePreview } from "./types.js";
+import type { AppSummary, CheckPage, IncompleteLanguage, ReleasePreview } from "./types.js";
 
 export interface DoctorCommandOptions extends StringsOptions {
   verbose?: boolean;
@@ -68,6 +68,11 @@ async function languagesWithGaps(ops: Parameters<typeof keyUsage>[0], appId: str
     return null;
   }
 }
+
+const incompleteHelp = (app: AppSummary): string => {
+  const see = visitorsSee(app);
+  return see.length > 0 ? `Translate the missing texts in Lefine, then publish. ${see.map((line) => line.trim()).join(" ")}` : RULE_HELP_MAP["incomplete-language"];
+};
 
 export async function lefineDoctorCommand(options: DoctorCommandOptions): Promise<void> {
   try {

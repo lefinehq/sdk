@@ -12,6 +12,8 @@ export interface AppSummary {
   sourceLocale: string;
   targetLocales: string[];
   keyCount: number;
+  /** What a release serves where a translation is missing: the source text, or nothing (the app then shows the key's name). */
+  cdn?: { fallbackToSource?: boolean };
 }
 
 /** Input of strings.import.preview; apply takes the same plus `digest`. */
@@ -25,6 +27,8 @@ export interface ImportFileInput {
   state?: "reviewed" | "approved";
   /** With namespace "*" only. false: the server leaves the texts it has. */
   overwrite?: boolean;
+  /** With namespace "*" only, target languages: a text that is the source text unchanged goes in too. */
+  includeSame?: true;
 }
 
 export interface ChangeItem {
