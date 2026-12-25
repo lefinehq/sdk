@@ -1,0 +1,58 @@
+/**
+ * The action runs in a checked-out repository, so a file there named like git, gh or npx must never be what it starts.
+ * Linux and macOS: real files. Windows is FAKED (platform, files and the start are given): no Windows runner ran this.
+ */
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+// @ts-expect-error plain .mjs without types: the action runs without a build step
+import { defaultExec, findProgram } from "../run.mjs";
+
+describe("programs of the action, real files", () => {
+  const root = mkdtempSync(join(tmpdir(), "lefine-gha-programs-"));
+  const repo = join(root, "repo");
+  const bin = join(root, "bin");
+  const put = (dir: string, says: string) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "gh"), `#!/bin/sh\necho ${says} "$@"\n`);
+    chmodSync(join(dir, "gh"), 0o755);
+  };
+  put(repo, "planted");
+  put(join(repo, "node_modules/.bin"), "planted");
+  put(bin, "installed");
+
+  it("starts the installed program, also when the repository comes first in PATH", () => {
+    const env = { PATH: ["", ".", repo, join(repo, "node_modules/.bin"), "node_modules/.bin", bin].join(":") };
+    expect(defaultExec("gh", ["pr", "a b"], { cwd: repo, env })).toEqual({ status: 0, stdout: "installed pr a b\n", stderr: "" });
+  });
+  it("starts nothing when the program is only in the repository", () => {
+    expect(() => defaultExec("gh", [], { cwd: repo, env: { PATH: `:.:${repo}` } })).toThrow("gh was not found in PATH");
+  });
+  it("runs from a folder that holds the home folder: its programs still count", () => {
+    expect(findProgram("gh", { env: { PATH: bin }, cwd: root, home: join(root, "home") })).toBe(join(bin, "gh"));
+  });
+});
+
+describe("programs of the action, Windows faked", () => {
+  const REPO = "D:\\a\\web\\web";
+  const GIT = "C:\\Program Files\\Git\\cmd";
+  const run = (command: string, files: string[]) => {
+    const calls: Array<{ file: string; shell?: boolean }> = [];
+    const spawn = (file: string, _args: string[], options: { shell?: boolean }) => (calls.push({ file, shell: options.shell }), { status: 0, stdout: "", stderr: "" });
+    const start = () => defaultExec(command, [], { cwd: REPO, env: { Path: `.;;${REPO};${GIT}` } }, { spawn, platform: "win32", home: "C:\\Users\\runneradmin", isFile: (f: string) => files.includes(f) });
+    return { calls, start };
+  };
+  it("git.exe in the repository is not started; the installed one is, by its full path and with no shell", () => {
+    const { calls, start } = run("git", [`${REPO}\\git.exe`, `${GIT}\\git.exe`]);
+    start();
+    expect(calls).toEqual([{ file: `${GIT}\\git.exe`, shell: undefined }]);
+  });
+  it("npx.exe, npx.cmd and gh.exe that are only in the repository: nothing starts", () => {
+    for (const name of ["npx", "gh"]) {
+      const { calls, start } = run(name, [`${REPO}\\npx.exe`, `${REPO}\\npx.cmd`, `${REPO}\\gh.exe`]);
+      expect(start).toThrow("was not found in PATH");
+      expect(calls).toEqual([]);
+    }
+  });
+});

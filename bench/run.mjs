@@ -13,12 +13,13 @@
 //   - warm render: median and p95 of 200 sequential requests after 20 warm-up ones (full body)
 //   - output check: the rendered de text of a plural (k171) and a date (k191), so every app is known to be right
 // The lefine app reads from bench/edge.mjs, delayed by the measured round trip to cdn.lefine.ai (see edgeRtt).
-import { execSync, spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
+import { findProgram } from "../github-action/run.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..");
@@ -30,7 +31,8 @@ const label = process.argv.find((a) => a.startsWith("--label="))?.slice("--label
 const WARMUP = 20;
 const RUNS = 200;
 
-const sh = (cmd, cwd = root) => execSync(cmd, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" });
+/** Runs a program by its full path from PATH (never one in the folder it runs in) and gives its output. */
+const sh = (name, args, cwd = root) => execFileSync(name === "node" ? process.execPath : findProgram(name), args, { cwd, stdio: ["ignore", "pipe", "pipe"], encoding: "utf-8" });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 const p95 = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length * 0.95)];
@@ -81,7 +83,7 @@ const COLD_RUNS = 3;
 async function startOnce(app, port, emptyCache, then) {
   const cwd = join(here, "apps", app);
   if (emptyCache) rmSync(join(cwd, ".next", "cache", "fetch-cache"), { recursive: true, force: true });
-  const server = spawn("npx", ["next", "start", "-p", String(port)], { cwd, env: { ...process.env, NODE_ENV: "production" }, stdio: "ignore" });
+  const server = spawn(findProgram("npx"), ["next", "start", "-p", String(port)], { cwd, env: { ...process.env, NODE_ENV: "production" }, stdio: "ignore" });
   try {
     // "Ready" without touching the page: the first page request below is the cold one.
     await waitUp(`http://localhost:${port}/_next/static/does-not-exist`);
@@ -143,7 +145,7 @@ function versions() {
     "next-intl": of("next-intl", "next-intl"),
     "@inlang/paraglide-js": of("paraglide", "@inlang/paraglide-js"),
     "@lingui/core": of("lingui", "@lingui/core"),
-    lefine: `${of("lefine", "lefine")} (this repo, ${process.env.LEFINE_REF ?? sh("git rev-parse --short HEAD").trim()})`,
+    lefine: `${of("lefine", "lefine")} (this repo, ${process.env.LEFINE_REF ?? sh("git", ["rev-parse", "--short", "HEAD"]).trim()})`,
     node: process.version,
   };
 }
@@ -151,7 +153,7 @@ function versions() {
 function machine() {
   let osName = `${os.type()} ${os.release()}`;
   try {
-    osName = `macOS ${sh("sw_vers -productVersion").trim()}`;
+    osName = `macOS ${sh("sw_vers", ["-productVersion"]).trim()}`;
   } catch {
     // not macOS: os.type() and os.release() stay
   }
@@ -159,14 +161,14 @@ function machine() {
 }
 
 // ── run ──
-sh("node bench/gen.mjs");
+sh("node", ["bench/gen.mjs"]);
 // The edge runs from the start: the lefine-snapshot app reads it at build time (npx lefine strings snapshot).
 const rtt = await edgeRtt();
 console.log(`edge round trip: first ${rtt.first} ms, then ${rtt.warmMedian} ms`);
 // A fixed delay, so runs on different days (or before / after a change) compare: the measured round trip moves
 // between runs (21-40 ms seen here). BENCH_EDGE_DELAY_MS changes it.
 const edgeDelay = Number(process.env.BENCH_EDGE_DELAY_MS ?? 25);
-const edge = spawn("node", [join(here, "edge.mjs")], { env: { ...process.env, EDGE_DELAY_MS: String(edgeDelay) }, stdio: "ignore" });
+const edge = spawn(process.execPath, [join(here, "edge.mjs")], { env: { ...process.env, EDGE_DELAY_MS: String(edgeDelay) }, stdio: "ignore" });
 await sleep(500);
 
 if (!skipBuild) {
@@ -174,15 +176,15 @@ if (!skipBuild) {
   // LEFINE_TARBALL: measure another build of lefine (an older commit, for a before / after); default: this repo's.
   if (process.env.LEFINE_TARBALL) copyFileSync(process.env.LEFINE_TARBALL, join(here, ".cache", "lefine-0.0.0.tgz"));
   else {
-    sh("bun run build", join(root, "packages", "lefine"));
-    sh(`bun pm pack --destination ${join(here, ".cache")}`, join(root, "packages", "lefine"));
+    sh("bun", ["run", "build"], join(root, "packages", "lefine"));
+    sh("bun", ["pm", "pack", "--destination", join(here, ".cache")], join(root, "packages", "lefine"));
   }
   for (const app of APPS) {
     console.log(`install + build ${app}`);
-    sh("npm install --no-audit --no-fund", join(here, "apps", app));
+    sh("npm", ["install", "--no-audit", "--no-fund"], join(here, "apps", app));
     // A fresh tarball of lefine each run: npm keeps a file: dependency until asked again.
-    if (app.startsWith("lefine")) sh("npm install --no-audit --no-fund ../../.cache/lefine-0.0.0.tgz", join(here, "apps", app));
-    sh("npm run build", join(here, "apps", app));
+    if (app.startsWith("lefine")) sh("npm", ["install", "--no-audit", "--no-fund", "../../.cache/lefine-0.0.0.tgz"], join(here, "apps", app));
+    sh("npm", ["run", "build"], join(here, "apps", app));
   }
 }
 

@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
+import { program } from "./program";
 
 /** High-entropy ids only (128-bit), safe to keep as SHA-256: the account ids. Everything else is in the private list. */
 export const DENIED_HASHES: ReadonlyMap<string, string> = new Map<string, string>([
@@ -88,7 +89,7 @@ export function findPrivateRefs(file: string, text: string, denied: ReadonlyMap<
 
 /** Tracked files of the public paths in `root`, minus the dropped ones. */
 export function publicFiles(root: string): string[] {
-  const r = spawnSync("git", ["ls-files", "-z", "--", ...PUBLIC_PATHS], { cwd: root, encoding: "utf8" });
+  const r = spawnSync(program("git"), ["ls-files", "-z", "--", ...PUBLIC_PATHS], { cwd: root, encoding: "utf8" });
   if (r.status !== 0) throw new Error(`git ls-files failed in ${root}: ${r.stderr}`);
   return r.stdout.split("\0").filter((f) => f && !DROPPED.includes(f));
 }
