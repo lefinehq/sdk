@@ -396,6 +396,19 @@ describe.skipIf(process.platform === "win32")("with real files (POSIX)", () => {
     chmodSync(file, 0o755);
   };
 
+  it("from a subfolder of a git repository, a folder anywhere in that repository is not trusted; the home folder is never a project", () => {
+    const at = (cwd: string, git: string) => trustedPathDirs({ platform: "linux", env: { PATH: "/home/a/repo/tools:/home/a/.local/bin:/usr/bin" }, cwd, home: "/home/a", exists: (f) => f === git });
+    expect(at("/home/a/repo/apps/web", "/home/a/repo/.git")).toEqual(["/home/a/.local/bin", "/usr/bin"]);
+    expect(at("/home/a/other", "/home/a/.git")).toEqual(["/home/a/repo/tools", "/home/a/.local/bin", "/usr/bin"]);
+  });
+  it("a program that starts in another project folder is not taken from there (init --dir)", () => {
+    const started: string[] = [];
+    const deps = { platform: "linux" as const, env: { PATH: "/home/a/app/bin:/usr/bin" }, cwd: "/home/a/tools", home: "/home/a", exists: () => false, isFile: () => true };
+    const spawnSync = ((file: string, _args: string[], o: { env: Record<string, string> }) => (started.push(file, o.env.PATH!), { status: 0, stdout: "" })) as never;
+    runSyncInherit("npm", ["install"], "/home/a/app", { ...deps, spawnSync });
+    runSyncText("git", ["status"], "/home/a/app", { ...deps, spawnSync });
+    expect(started).toEqual(["/usr/bin/npm", "/usr/bin", "/usr/bin/git", "/usr/bin"]);
+  });
   it("a program planted in the project's node_modules/.bin or the project root is not found; the one in a trusted folder is", () => {
     const project = join(sandbox, "project");
     const trusted = join(sandbox, "tools");

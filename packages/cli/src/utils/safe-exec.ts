@@ -21,7 +21,7 @@
  * They were NOT run on a real Windows machine.
  */
 import { spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncOptions, type SpawnSyncReturns } from "node:child_process";
-import { accessSync, constants, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
 
@@ -32,8 +32,12 @@ export interface ExecDeps {
   platform?: NodeJS.Platform;
   /** The environment to look in and to give to children (default: the process's). Never changed. */
   env?: NodeJS.ProcessEnv;
-  /** The project folder: PATH entries inside it are not trusted (default: the process's current folder). */
+  /** The project folder: PATH entries inside it, or inside the repository it belongs to, are not trusted (default: the process's current folder). */
   cwd?: string;
+  /** A second project folder: the one the program starts in, when that is another one (`init --dir`). */
+  folder?: string;
+  /** Whether a path exists: finds the `.git` that marks the top of a repository. */
+  exists?: (path: string) => boolean;
   /** The user's home folder, which is never taken for a project (default: the real one). */
   home?: string;
   /** Whether `file` is a runnable file (default: a regular file, and on POSIX executable). */
@@ -80,18 +84,34 @@ function isInside(outer: string, inner: string, platform: NodeJS.Platform): bool
   return rel === "" || (!rel.startsWith("..") && !p.isAbsolute(rel));
 }
 
-/** A folder the repository can write: the project folder (unless that is the home folder or above it), or a node_modules/.bin. */
-function isProjectDir(dir: string, deps: ExecDeps): boolean {
+/**
+ * The folders a repository can write: the project folder and the one the program starts in, each up to the top of its git
+ * repository. The home folder and what is above it are never one: the folders under it are the user's.
+ */
+function projectFolders(deps: ExecDeps): string[] {
+  const platform = deps.platform ?? process.platform;
+  const p = pathApi(platform);
+  const home = deps.home ?? homedir();
+  const exists = deps.exists ?? existsSync;
+  const isUsers = (dir: string) => isInside(dir, home, platform);
+  const top = (start: string): string => {
+    for (let at = start; !isUsers(at); at = p.dirname(at)) {
+      if (exists(p.join(at, ".git"))) return at;
+      if (p.dirname(at) === at) break;
+    }
+    return start;
+  };
+  return [deps.cwd ?? process.cwd(), ...(deps.folder ? [deps.folder] : [])].filter((dir) => !isUsers(dir)).map(top);
+}
+
+/** A folder inside the project (projectFolders), or a node_modules/.bin. */
+function isProjectDir(dir: string, deps: ExecDeps, projects = projectFolders(deps)): boolean {
   const platform = deps.platform ?? process.platform;
   const p = pathApi(platform);
   const segments = p.normalize(dir).split(/[\\/]+/).map((s) => (platform === "win32" ? s.toLowerCase() : s));
   const at = segments.lastIndexOf("node_modules");
   if (at >= 0 && segments[at + 1] === ".bin") return true;
-  const cwd = deps.cwd ?? process.cwd();
-  const home = deps.home ?? homedir();
-  // Running from the home folder (or a parent of it): the folders under it are the user's, not a repository's.
-  if (isInside(cwd, home, platform)) return false;
-  return isInside(cwd, dir, platform);
+  return projects.some((project) => isInside(project, dir, platform));
 }
 
 /** The PATH entries that can be trusted: absolute, not empty, not inside the project, not a node_modules/.bin. */
@@ -103,12 +123,13 @@ export function trustedPathDirs(deps: ExecDeps = {}): string[] {
   const raw = Object.keys(env)
     .filter((k) => (win ? k.toLowerCase() === "path" : k === "PATH"))
     .map((k) => env[k] ?? "");
+  const projects = projectFolders(deps);
   const out: string[] = [];
   for (const value of raw) {
     for (const entry of value.split(win ? ";" : ":")) {
       const dir = win ? entry.replace(/^"(.*)"$/, "$1") : entry;
       if (dir === "" || !p.isAbsolute(dir) || /[\0\r\n]/.test(dir)) continue;
-      if (isProjectDir(dir, deps) || out.includes(dir)) continue;
+      if (isProjectDir(dir, deps, projects) || out.includes(dir)) continue;
       out.push(dir);
     }
   }
@@ -311,10 +332,11 @@ export function runInherit(cmd: string, args: string[], deps: ExecDeps & { spawn
 
 /** Synchronous, in a folder that is not ours (`npm install` in the project). `stdout` 2: its output goes to stderr. Exit status; null when refused or not started. */
 export function runSyncInherit(cmd: string, args: string[], cwd: string, deps: ExecDeps = {}, stdout: "inherit" | 2 = "inherit"): number | null {
-  const plan = planCommand(cmd, args, deps);
+  const at = { ...deps, folder: cwd };
+  const plan = planCommand(cmd, args, at);
   if ("refuse" in plan) return null;
   try {
-    return (deps.spawnSync ?? (spawnSync as SpawnSyncFn))(plan.file, plan.args, { ...baseOptions, env: trustedEnv(deps), cwd, stdio: ["inherit", stdout, "inherit"] }).status;
+    return (deps.spawnSync ?? (spawnSync as SpawnSyncFn))(plan.file, plan.args, { ...baseOptions, env: trustedEnv(at), cwd, stdio: ["inherit", stdout, "inherit"] }).status;
   } catch {
     return null;
   }
@@ -322,12 +344,13 @@ export function runSyncInherit(cmd: string, args: string[], cwd: string, deps: E
 
 /** Synchronous, output captured as text, in `cwd`. Null when refused, not started, or it failed. */
 export function runSyncText(cmd: string, args: string[], cwd: string | undefined, deps: ExecDeps = {}): string | null {
-  const plan = planCommand(cmd, args, deps);
+  const at = { ...deps, folder: cwd };
+  const plan = planCommand(cmd, args, at);
   if ("refuse" in plan) return null;
   try {
     const r = (deps.spawnSync ?? (spawnSync as SpawnSyncFn))(plan.file, plan.args, {
       ...baseOptions,
-      env: trustedEnv(deps),
+      env: trustedEnv(at),
       ...(cwd ? { cwd } : {}),
       encoding: "utf-8",
       stdio: ["ignore", "pipe", "ignore"],

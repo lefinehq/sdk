@@ -26,6 +26,12 @@ describe("programs of the action, real files", () => {
     const env = { PATH: ["", ".", repo, join(repo, "node_modules/.bin"), "node_modules/.bin", bin].join(":") };
     expect(defaultExec("gh", ["pr", "a b"], { cwd: repo, env })).toEqual({ status: 0, stdout: "installed pr a b\n", stderr: "" });
   });
+  it("a program it starts does not find the repository's files either", () => {
+    writeFileSync(join(bin, "npx"), "#!/bin/sh\ngh from npx\n");
+    chmodSync(join(bin, "npx"), 0o755);
+    const env = { PATH: ["", ".", repo, bin].join(":"), KEPT: "1" };
+    expect(defaultExec("npx", [], { cwd: repo, env }).stdout).toBe("installed from npx\n");
+  });
   it("starts nothing when the program is only in the repository", () => {
     expect(() => defaultExec("gh", [], { cwd: repo, env: { PATH: `:.:${repo}` } })).toThrow("gh was not found in PATH");
   });
@@ -38,15 +44,15 @@ describe("programs of the action, Windows faked", () => {
   const REPO = "D:\\a\\web\\web";
   const GIT = "C:\\Program Files\\Git\\cmd";
   const run = (command: string, files: string[]) => {
-    const calls: Array<{ file: string; shell?: boolean }> = [];
-    const spawn = (file: string, _args: string[], options: { shell?: boolean }) => (calls.push({ file, shell: options.shell }), { status: 0, stdout: "", stderr: "" });
-    const start = () => defaultExec(command, [], { cwd: REPO, env: { Path: `.;;${REPO};${GIT}` } }, { spawn, platform: "win32", home: "C:\\Users\\runneradmin", isFile: (f: string) => files.includes(f) });
+    const calls: Array<{ file: string; shell?: boolean; env: Record<string, string> }> = [];
+    const spawn = (file: string, _args: string[], options: { shell?: boolean; env: Record<string, string> }) => (calls.push({ file, shell: options.shell, env: options.env }), { status: 0, stdout: "", stderr: "" });
+    const start = () => defaultExec(command, [], { cwd: REPO, env: { Path: `.;;${REPO};${GIT}`, TOKEN: "t" } }, { spawn, platform: "win32", home: "C:\\Users\\runneradmin", isFile: (f: string) => files.includes(f) });
     return { calls, start };
   };
   it("git.exe in the repository is not started; the installed one is, by its full path and with no shell", () => {
     const { calls, start } = run("git", [`${REPO}\\git.exe`, `${GIT}\\git.exe`]);
     start();
-    expect(calls).toEqual([{ file: `${GIT}\\git.exe`, shell: undefined }]);
+    expect(calls).toEqual([{ file: `${GIT}\\git.exe`, shell: undefined, env: { TOKEN: "t", PATH: GIT, NoDefaultCurrentDirectoryInExePath: "1" } }]);
   });
   it("npx.exe, npx.cmd and gh.exe that are only in the repository: nothing starts", () => {
     for (const name of ["npx", "gh"]) {

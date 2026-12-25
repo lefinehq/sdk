@@ -174,34 +174,49 @@ function isProgram(file) {
   }
 }
 
+const isPath = (win) => (key) => (win ? key.toLowerCase() === "path" : key === "PATH");
+
 /**
- * The full path of a program, looked up in PATH only and never in the checked-out repository: empty and relative
- * entries, entries inside `cwd` (unless that holds the home folder) and any node_modules/.bin are skipped.
- * On Windows only .com and .exe files count, the ones Node starts without a shell.
+ * The PATH folders the checked-out repository cannot write: empty and relative entries, entries inside `cwd` (unless that
+ * holds the home folder) and any node_modules/.bin are left out.
  */
-export function findProgram(name, { env = process.env, cwd = process.cwd(), platform = process.platform, home = homedir(), isFile = isProgram } = {}) {
+function programFolders({ env = process.env, cwd = process.cwd(), platform = process.platform, home = homedir() }) {
   const win = platform === "win32";
   const path = win ? win32 : posix;
   const inside = (outer, inner) => {
     const rel = path.relative(outer, inner);
     return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
   };
-  const key = win ? Object.keys(env).find((k) => k.toLowerCase() === "path") : "PATH";
-  for (const dir of (env[key] ?? "").split(win ? ";" : ":")) {
-    if (!path.isAbsolute(dir) || /[\\/]node_modules[\\/]\.bin[\\/]?$/i.test(dir)) continue;
-    if (inside(cwd, dir) && !inside(cwd, home)) continue;
+  return (env[Object.keys(env).find(isPath(win))] ?? "")
+    .split(win ? ";" : ":")
+    .filter((dir) => path.isAbsolute(dir) && !/[\\/]node_modules[\\/]\.bin[\\/]?$/i.test(dir) && (!inside(cwd, dir) || inside(cwd, home)));
+}
+
+/** The full path of a program, looked up in programFolders only. On Windows .com and .exe files count, the ones Node starts without a shell. */
+export function findProgram(name, { isFile = isProgram, ...machine } = {}) {
+  const win = (machine.platform ?? process.platform) === "win32";
+  for (const dir of programFolders(machine)) {
     for (const ext of win ? [".com", ".exe"] : [""]) {
-      const file = path.join(dir, name + ext);
+      const file = (win ? win32 : posix).join(dir, name + ext);
       if (isFile(file)) return file;
     }
   }
   throw new Error(`${name} was not found in PATH (the checked-out folder is not searched).`);
 }
 
+/** The environment a program gets: PATH holds programFolders only, so what it starts (npx starts node) is not the repository's either. */
+function programEnv(machine) {
+  const { env = process.env, platform = process.platform } = machine;
+  const win = platform === "win32";
+  const rest = Object.entries(env).filter(([key]) => !isPath(win)(key) && !(win && key.toLowerCase() === "nodefaultcurrentdirectoryinexepath"));
+  return { ...Object.fromEntries(rest), PATH: programFolders(machine).join(win ? ";" : ":"), ...(win ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}) };
+}
+
 /** Runs a program found with findProgram (or given by its full path) and collects its output. Never a shell. */
-export function defaultExec(command, args, options = {}, { spawn = spawnSync, ...machine } = {}) {
-  const file = command === process.execPath ? command : findProgram(command, { env: options.env, cwd: options.cwd, ...machine });
-  const res = spawn(file, args, { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024, ...options });
+export function defaultExec(command, args, options = {}, { spawn = spawnSync, isFile, ...given } = {}) {
+  const machine = { env: options.env, cwd: options.cwd, ...given };
+  const file = command === process.execPath ? command : findProgram(command, { isFile, ...machine });
+  const res = spawn(file, args, { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024, ...options, env: programEnv(machine) });
   if (res.error) throw res.error;
   return { status: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
 }
