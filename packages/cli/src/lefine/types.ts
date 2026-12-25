@@ -52,6 +52,8 @@ export interface ImportPreview {
   tally: { created: number; updated: number; skipped: number; dropped: number };
   dropped: Array<{ key: string; reason: string }>;
   newNamespace: boolean;
+  /** Texts in Lefine now that the file would write over, and how many a person wrote or approved. Absent from an older server. */
+  replaces?: { texts: number; byPeople: number };
   alreadyImported: { runId: string; at: string } | null;
   /** Empty `locales`: nothing would change. */
   changes: ChangeSet;

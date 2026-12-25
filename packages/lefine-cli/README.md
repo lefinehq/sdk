@@ -80,7 +80,7 @@ Downloads the published translations to JSON files. Each file is checked against
 ```sh
 lefine strings push
 ```
-Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace": { "key": "text" } }`), shows what would change, and asks before it applies. The file can also be YAML, XLIFF, Android XML or `.properties` (`--namespace` names it). `--file <path>` and `--locale <code>` pick another file or language. `--all [folder]` pushes every language file, source first. Add `--yes` to apply without asking.
+Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace": { "key": "text" } }`), shows what would change, and asks before it applies. The file can also be YAML, XLIFF, Android XML or `.properties` (`--namespace` names it). `--file <path>` and `--locale <code>` pick another file or language. `--all [folder]` pushes every language file, source first. Add `--yes` to apply without asking. When the push would replace texts that are in Lefine, it says how many first (with `--json`: on stderr, and as `replaces` in the result); `--yes` goes on after that. `--no-overwrite` never replaces one: only new keys and empty texts are filled, and it says which ones it kept.
 
 ```sh
 lefine strings check
@@ -135,7 +135,7 @@ Writes the published texts to `lefine-snapshot.json` for `createLefine({ snapsho
 ```sh
 lefine import ./export --from crowdin
 ```
-Moves in from Crowdin, Lokalise, Phrase, Transifex or POEditor: their export (a file or folder of JSON, XLIFF or PO) with keys, translations and review state. `--from` is required. `--locale` sets the language of a file that does not say it, `--include-fuzzy` brings in fuzzy PO entries as reviewed, `--namespace` is for keys with no dot (default `common`), `--state reviewed|approved` is for formats with no review state. Add `--yes` to apply without asking.
+Moves in from Crowdin, Lokalise, Phrase, Transifex or POEditor: their export (a file or folder of JSON, XLIFF or PO) with keys, translations and review state. `--from` is required. `--locale` sets the language of a file that does not say it, `--include-fuzzy` brings in fuzzy PO entries as reviewed, `--namespace` is for keys with no dot (default `common`), `--state reviewed|approved` is for formats with no review state. Add `--yes` to apply without asking. `--no-overwrite` keeps every text Lefine already has.
 
 ```sh
 lefine migrate ./src

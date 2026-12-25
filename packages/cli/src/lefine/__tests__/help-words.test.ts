@@ -48,3 +48,9 @@ describe("the help about approval", () => {
     expect(help(...command)).toMatch(ASKS_ALWAYS);
   });
 });
+
+describe("the help about texts that are there already", () => {
+  test.each([["strings", "push"], ["import"]])("%s %s has --no-overwrite", (...command) => {
+    expect(help(...command.filter(Boolean))).toContain("--no-overwrite Never replace a text that is in Lefine");
+  });
+});

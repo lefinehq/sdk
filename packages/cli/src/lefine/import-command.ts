@@ -24,6 +24,8 @@ export interface ImportOptions extends StringsOptions {
   locale?: string;
   /** PO entries marked fuzzy come in as reviewed instead of being left out. */
   includeFuzzy?: boolean;
+  /** False (`--no-overwrite`): a text Lefine has is never replaced. */
+  overwrite?: boolean;
 }
 
 const MAX_FILES = 500;
