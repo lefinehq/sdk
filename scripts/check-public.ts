@@ -38,6 +38,8 @@ export const PUBLIC_PATHS = [
   "packages", "github-action", "examples", "apps/docs", "bench", "skill", "tests", "scripts", ".changeset", ".github",
   ".gitignore", ".gitleaks.toml", ".npmrc", "CODEOWNERS", "README.md", "LICENSE", "package.json", "bun.lock",
   "tsconfig.json", "eslint.config.ts", "vitest.config.ts",
+  // SPM reads only a root manifest: the Swift package is installed from this repo's root.
+  "Package.swift",
 ];
 /** Files under PUBLIC_PATHS that the snapshot leaves out. */
 export const DROPPED = ["apps/docs/.env", "packages/mcp/MANUAL_QA.md", ".github/workflows/deploy-landing.yml"];
