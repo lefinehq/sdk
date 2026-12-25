@@ -4,10 +4,12 @@
  * in Lefine, not a local file. `unused --delete` deletes through `strings.keys.delete`, which a person approves.
  */
 
+import { relative } from "node:path";
 import type { Issue } from "../analyzer/types.js";
 import { bold, cyan, dim, green, red, yellow } from "../utils/colors.js";
 import { fail, openInBrowser, out } from "./auth-commands.js";
 import { callWithApproval, type OpClient } from "./client.js";
+import { endsWithName, isMentioned, NOT_SURE_HELP, notSureMessage, quotedTextsIn } from "../utils/key-mentions.js";
 import { confirmOrExplain, loadAnalyzer, openSession, resolveTarget, type Ask, type StringsOptions } from "./strings-commands.js";
 import { rerunWith } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
@@ -20,7 +22,11 @@ export interface UsageQuery {
   codeKeys: string[];
   patterns: string[];
   prefixes: string[];
-  /** Dynamic keys we could not send: fully dynamic (t(key)) or over the pattern limits. They may hide used keys. */
+  /** Names whose start the scan does not know: t("title") with `useStrings(namespace)`, or with a t that came in as a prop. */
+  loose: string[];
+  /** The loose names of `useStrings(namespace)`: never reported as missing, their full name is a guess. */
+  guesses: string[];
+  /** Calls that can read any key: t(item.key), or a pattern over the limits. While there is one, no key is surely unused. */
   skipped: string[];
 }
 
@@ -33,6 +39,12 @@ export interface KeyUsage {
   missing: string[];
 }
 
+/** The server's answer after the checks only this side can make. `unused` holds only keys nothing in the project names. */
+export interface SettledUsage extends KeyUsage {
+  notSureTotal: number;
+  notSure: KeyUsage["unused"];
+}
+
 /** `plans.${id}.name` → `plans.*.name`; null when nothing but `*` and dots is left (it would match every key). */
 export function toPattern(raw: string): string | null {
   const p = raw.replace(/\$\{[^}]*\}/g, "*").replace(/\*{2,}/g, "*").trim();
@@ -41,33 +53,42 @@ export function toPattern(raw: string): string | null {
 }
 
 /**
- * What the scan found, as the server takes it. A key the analyzer could only partly name (a translator whose
- * namespace it does not know) is sent as patterns `*.key`, `*.*.key`, ...: it is used somewhere under some prefix, and
- * a guess at the full name would show up as missing.
+ * What the scan found, as the server takes it. A `*` never crosses a dot there, so a run-time part at the end
+ * (`plans.${path}`) also goes as `plans.*.*` and `plans.*.*.*`, and a pattern under an unknown namespace as `*.<pattern>`.
  */
-export function usageQuery(issues: Issue[]): UsageQuery {
+export function usageQuery(issues: Issue[], rootDir?: string): UsageQuery {
   const codeKeys = new Set<string>();
   const patterns = new Set<string>();
   const prefixes = new Set<string>();
+  const loose = new Set<string>();
+  const guesses = new Set<string>();
   const skipped = new Set<string>();
+  const fits = (p: string) => p.length <= USAGE_LIMITS.patternChars && (p.match(/\*/g) ?? []).length <= USAGE_LIMITS.patternStars;
   for (const issue of issues) {
-    if (issue.bindingType === "bound-scoped" && issue.namespace) prefixes.add(issue.namespace);
+    const bound = issue.bindingType === "bound-scoped" && !!issue.namespace;
+    if (bound) prefixes.add(issue.namespace!);
+    if (issue.anyKey) {
+      if (!bound) skipped.add(`${rootDir ? relative(rootDir, issue.file) : issue.file}:${issue.line} ${issue.text}`);
+      continue;
+    }
     if (issue.isDynamic) {
       const raw = issue.pattern ?? issue.key ?? "";
       const p = toPattern(raw);
-      const stars = p ? (p.match(/\*/g) ?? []).length : 0;
-      if (p && p.length <= USAGE_LIMITS.patternChars && stars <= USAGE_LIMITS.patternStars) patterns.add(p);
-      else if (raw) skipped.add(raw);
+      if (p && fits(p)) {
+        const starts = issue.bindingType === "unknown-scoped" ? ["", "*."] : [""];
+        const ends = p.endsWith("*") ? ["", ".*", ".*.*"] : [""];
+        for (const start of starts) for (const end of ends) if (fits(start + p + end)) patterns.add(start + p + end);
+      } else if (raw && !bound) skipped.add(raw);
       continue;
     }
     if (!issue.key) continue;
-    if (issue.bindingType === "unknown-scoped") {
-      for (let depth = 1; depth <= 3; depth++) patterns.add(`${"*.".repeat(depth)}${issue.key}`);
-      continue;
-    }
-    codeKeys.add(issue.key);
+    if (issue.bindingType === "unknown-scoped") guesses.add(issue.key);
+    else codeKeys.add(issue.key);
+    if (issue.bindingType === "unknown-scoped" || issue.bindingType === "unbound") loose.add(issue.key);
   }
-  return { codeKeys: [...codeKeys], patterns: [...patterns], prefixes: [...prefixes], skipped: [...skipped] };
+  for (const name of codeKeys) guesses.delete(name);
+  // The guesses go as names too: the server finds `title` in every namespace without a pattern per name.
+  return { codeKeys: [...codeKeys, ...guesses], patterns: [...patterns], prefixes: [...prefixes], loose: [...loose], guesses: [...guesses], skipped: [...skipped] };
 }
 
 function checkLimits(q: UsageQuery): void {
@@ -84,7 +105,7 @@ function checkLimits(q: UsageQuery): void {
  * came back missing are asked again as prefixes: a missing name that covers some unused key reads an object, it is
  * not missing, and what it covers is used.
  */
-export async function keyUsage(ops: OpClient, appId: string, q: UsageQuery, namespace?: string): Promise<KeyUsage> {
+async function compared(ops: OpClient, appId: string, q: UsageQuery, namespace?: string): Promise<KeyUsage> {
   checkLimits(q);
   const ask = (prefixes: string[]) =>
     ops.callOp<KeyUsage>("strings.keys.usage", { appId, ...(namespace ? { namespace } : {}), codeKeys: q.codeKeys, patterns: q.patterns, prefixes });
@@ -98,6 +119,26 @@ export async function keyUsage(ops: OpClient, appId: string, q: UsageQuery, name
   if (objects.size === 0) return first;
   const missing = first.missing.filter((m) => !objects.has(m));
   return { ...second, missing, missingTotal: first.missingTotal - (first.missing.length - missing.length) };
+}
+
+/**
+ * The comparison, and then what the server cannot know: a loose name ends some key's full name, a key's name stands in
+ * quotes in a file the scan does not read, or the code reads a key by a name it works out. Those keys are used or "not
+ * sure", never unused: a person deletes what this calls unused.
+ */
+export async function keyUsage(ops: OpClient, appId: string, q: UsageQuery, rootDir: string, namespace?: string): Promise<SettledUsage> {
+  const found = await compared(ops, appId, q, namespace);
+  const guesses = new Set(q.guesses);
+  const missing = found.missing.filter((m) => !guesses.has(m));
+  const loose = new Set(q.loose);
+  const left = found.unused.filter((u) => !endsWithName(`${u.namespace}.${u.key}`, loose));
+  const read = found.unused.length - left.length;
+  const settled = { ...found, used: found.used + read, missing, missingTotal: found.missingTotal - (found.missing.length - missing.length) };
+  if (q.skipped.length > 0) return { ...settled, unused: [], unusedTotal: 0, notSure: left, notSureTotal: found.unusedTotal - read };
+  const quoted = left.length > 0 ? quotedTextsIn(rootDir) : new Set<string>();
+  const notSure = left.filter((u) => isMentioned(quoted, u.namespace, u.key));
+  const unused = left.filter((u) => !notSure.includes(u));
+  return { ...settled, unused, unusedTotal: found.unusedTotal - read - notSure.length, notSure, notSureTotal: notSure.length };
 }
 
 export interface UsageOptions extends StringsOptions {
@@ -139,8 +180,8 @@ async function run(kind: "unused" | "missing", options: UsageOptions, deps: Usag
   const session = await openSession(options, target);
   const scan = deps.scan ?? ((dir, lint) => scanCode(dir, lint, `lefine strings ${kind}`));
   const { issues, files } = await scan(target.rootDir, target.context?.lint);
-  const q = usageQuery(issues);
-  const usage = await keyUsage(session.ops, session.appId, q, options.namespace);
+  const q = usageQuery(issues, target.rootDir);
+  const usage = await keyUsage(session.ops, session.appId, q, target.rootDir, options.namespace);
   return { target, session, usage, q, files };
 }
 
@@ -154,20 +195,20 @@ export async function stringsUnusedCommand(options: UsageOptions, deps: UsageDep
 
     if (!options.json) {
       console.log();
-      if (usage.unusedTotal === 0) console.log(`  ${green("✓")} Every key of ${bold(s(session.app.name))} is used (${usage.keys} keys, ${files} files).`);
-      else {
+      if (usage.unusedTotal > 0) {
         console.log(`  ${bold(String(usage.unusedTotal))} of ${usage.keys} keys are not used in the code${listedNote(usage.unused.length, usage.unusedTotal)}:`);
         for (const u of usage.unused) console.log(`    ${cyan(s(u.namespace))}${dim(".")}${s(u.key)}`);
-      }
-      if (q.skipped.length > 0) {
-        console.log(yellow(`  ${q.skipped.length} dynamic keys could not be checked (fully dynamic, or too broad), so a key listed above may still be used:`));
-        for (const k of q.skipped.slice(0, 5)) console.log(dim(`    ${s(k)}`));
+      } else if (usage.notSureTotal === 0) console.log(`  ${green("✓")} Every key of ${bold(s(session.app.name))} is used (${usage.keys} keys, ${files} files).`);
+      if (usage.notSureTotal > 0) {
+        console.log(yellow(`  ${s(notSureMessage(usage.notSureTotal, q.skipped[0]))}. ${NOT_SURE_HELP}${options.delete ? ", so --delete leaves them" : ""}:`));
+        for (const u of usage.notSure.slice(0, 20)) console.log(dim(`    ${s(u.namespace)}.${s(u.key)}`));
+        if (usage.notSureTotal > 20) console.log(dim(`    and ${usage.notSureTotal - 20} more (--json lists them)`));
       }
       console.log();
     }
 
     if (options.delete && usage.unused.length > 0) {
-      // A fully dynamic key can use any of them: deleting on a guess is refused unless the person says so.
+      // Only what nothing in the project names: a key we are not sure about is never in this list.
       if (!(await confirmOrExplain(`Delete ${usage.unused.length} keys and all their translations? Lefine cannot undo it.`, options, deps.ask))) {
         out(options.json, { ...usage, deleted: 0 }, () => console.log("  Cancelled. Nothing was deleted.\n"));
         return;

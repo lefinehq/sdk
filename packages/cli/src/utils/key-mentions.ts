@@ -1,0 +1,68 @@
+/**
+ * The safety net under "this key is not used": every text in quotes in the project's own files. The code scan reads
+ * .ts/.tsx/.js/.jsx in the usual folders and follows t(); a key can also be named in a .vue, .astro or .swift file, in
+ * lib/ next to app/, or in a plain object. A key whose name stands in quotes somewhere is never called unused.
+ */
+
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+
+const SKIP = new Set(["node_modules", "dist", "build", "out", "coverage", "vendor", "Pods", "DerivedData", "target"]);
+/** Files that hold code or markup. Not .json, .po and the like: a locale file names every key. */
+const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|mdx?|html?|php|twig|blade|erb|rb|py|go|rs|java|kt|kts|swift|m|mm|dart|cs|cshtml|razor|ex|exs|heex|liquid|hbs|ejs|njk|graphql)$/;
+const MAX_BYTES = 1_000_000;
+
+/** Quoted texts of one file, each side of a quote mark by itself: `a: "x"` gives x. */
+export function quotedTexts(text: string, into: Set<string>): void {
+  for (const line of text.split("\n")) {
+    if (line.length > 20_000) continue; // a minified bundle
+    for (const part of line.split(/["'`]/)) if (part.length > 0 && part.length <= 300) into.add(part);
+  }
+}
+
+export function quotedTextsIn(rootDir: string): Set<string> {
+  const found = new Set<string>();
+  const walk = (dir: string): void => {
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || SKIP.has(entry.name)) continue;
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && CODE.test(entry.name)) {
+        try {
+          if (statSync(path).size <= MAX_BYTES) quotedTexts(readFileSync(path, "utf-8"), found);
+        } catch {
+          /* a file nobody can read names no key */
+        }
+      }
+    }
+  };
+  walk(rootDir);
+  return found;
+}
+
+/** `nav.home`, `nav:home`, and `home` for a key of the namespace nav: the ways code writes one key. */
+export const isMentioned = (quoted: ReadonlySet<string>, namespace: string, key: string): boolean =>
+  quoted.has(key) || quoted.has(`${namespace}.${key}`) || quoted.has(`${namespace}:${key}`);
+
+/**
+ * Is `full` ("home.hero.title") read by a name whose start the scan does not know ("title", or "hero" as an object)?
+ * That is t("title") with `const t = useStrings(namespace)`, or with a t that came in as a prop.
+ */
+export function endsWithName(full: string, names: ReadonlySet<string>): boolean {
+  const parts = full.split(".");
+  for (let from = 0; from < parts.length; from++) {
+    for (let to = from + 1; to <= parts.length; to++) if (names.has(parts.slice(from, to).join("."))) return true;
+  }
+  return false;
+}
+
+/** One line for all of them: a list of keys reads as a list to delete. */
+export const notSureMessage = (count: number, reason?: string): string =>
+  `Not sure if ${count === 1 ? "1 key is" : `${count} keys are`} used: ${reason ? `the code works out a key's name at run time (${reason})` : "the scan saw no t() call for them, but their names stand in the code"}`;
+export const NOT_SURE_HELP = "Keep them. The scan cannot see every use";

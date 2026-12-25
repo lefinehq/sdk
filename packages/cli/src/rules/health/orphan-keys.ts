@@ -9,6 +9,10 @@
  * - Dynamic pattern matching (e.g., `plans.${x}.name` matches `plans.free.name`)
  * - Bound namespace expansion (e.g., `useTranslations("pricing")` covers all children)
  * - Container access detection (keys accessing namespace objects)
+ * - A translator whose namespace the scan cannot see (`useStrings(namespace)`): t("title") reads `<any>.title`
+ *
+ * What it is not sure about it does not call unused: a key whose name stands in quotes somewhere in the project, and
+ * every key once the code asks for one by a name it works out at run time (`t(item.key)`). That is one info line.
  *
  * When sync analysis is available (CDN connected), this rule is skipped
  * because `unused-remote-key` from getSummary() does the same job more accurately.
@@ -17,7 +21,9 @@
  * Default Severity: warning
  */
 
+import { relative } from "node:path";
 import { matchDynamicPattern } from "../../analyzer/dynamic-matcher.js";
+import { endsWithName, isMentioned, NOT_SURE_HELP, notSureMessage, quotedTextsIn } from "../../utils/key-mentions.js";
 import { RULE_CATEGORY_MAP, RULE_HELP_MAP } from "../categories.js";
 import type {
   HealthRule,
@@ -46,24 +52,19 @@ export const orphanKeysRule: HealthRule = {
     const sourceKeys = translations[sourceLocale];
     if (!sourceKeys) return [];
 
-    // Collect bound namespaces from allIssues (e.g., useTranslations("pricing"))
-    const boundNamespaces = new Set<string>();
-    if (allIssues) {
-      for (const issue of allIssues) {
-        if (issue.bindingType === "bound-scoped" && issue.namespace) {
-          boundNamespaces.add(issue.namespace);
-        }
-      }
-    }
-
-    // Collect dynamic patterns from allIssues
+    const boundNamespaces = new Set<string>(); // useTranslations("pricing")
     const dynamicPatterns: string[] = [];
-    if (allIssues) {
-      for (const issue of allIssues) {
-        if (issue.isDynamic && issue.pattern) {
-          dynamicPatterns.push(issue.pattern);
-        }
-      }
+    const looseNames = new Set<string>(); // t("title") through a translator whose namespace is not in the code
+    let anyKey: string | undefined; // the first t(item.key) that can read every key
+    for (const issue of allIssues ?? []) {
+      const bound = issue.bindingType === "bound-scoped" && !!issue.namespace;
+      if (bound) boundNamespaces.add(issue.namespace!);
+      if (issue.anyKey) {
+        if (!bound) anyKey ??= `${relative(context.rootDir, issue.file)}:${issue.line} ${issue.text}`;
+      } else if (issue.isDynamic && issue.pattern) {
+        dynamicPatterns.push(issue.pattern);
+        if (issue.bindingType === "unknown-scoped") dynamicPatterns.push(`\${any}.${issue.pattern}`);
+      } else if (issue.key && (issue.bindingType === "unknown-scoped" || issue.bindingType === "unbound")) looseNames.add(issue.key);
     }
 
     // Pre-compute: all source keys as array for dynamic matching
@@ -71,14 +72,13 @@ export const orphanKeysRule: HealthRule = {
 
     // Pre-compute dynamic pattern regexes and their matched keys
     const dynamicMatchedKeys = new Set<string>();
-    if (dynamicPatterns.length > 0) {
-      for (const pattern of dynamicPatterns) {
-        const matches = matchDynamicPattern(pattern, sourceKeyList);
-        for (const m of matches) dynamicMatchedKeys.add(m);
-      }
+    for (const pattern of dynamicPatterns) {
+      for (const m of matchDynamicPattern(pattern, sourceKeyList)) dynamicMatchedKeys.add(m);
     }
 
     const diagnostics: I18nDiagnostic[] = [];
+
+    const unused: string[] = [];
 
     for (const key of sourceKeyList) {
       // 1. Direct match — key is used in code
@@ -97,22 +97,30 @@ export const orphanKeysRule: HealthRule = {
       // 3. Dynamic pattern match — key matches a template literal pattern like `plans.${x}.name`
       if (dynamicMatchedKeys.has(key)) continue;
 
-      // None matched — this is a genuine orphan
-      const namespace = key.split(".")[0] || "default";
+      // 4. t("title") under a namespace the scan does not know
+      if (endsWithName(key, looseNames)) continue;
 
+      unused.push(key);
+    }
+    if (unused.length === 0) return [];
+
+    const quoted = quotedTextsIn(context.rootDir);
+    const named = (key: string) => quoted.has(key) || isMentioned(quoted, key.split(".")[0]!, key.slice(key.indexOf(".") + 1));
+    const orphans = anyKey ? [] : unused.filter((key) => !named(key));
+    const notSure = unused.length - orphans.length;
+    const at = { filePath: localeFilePaths?.[sourceLocale] ?? `${sourceLocale}.json`, line: 0, column: 0, rule: RULE_ID, category: RULE_CATEGORY_MAP[RULE_ID] || ("Performance" as const) };
+
+    for (const key of orphans) {
       diagnostics.push({
-        filePath: localeFilePaths?.[sourceLocale] ?? `${sourceLocale}.json`,
-        line: 0,
-        column: 0,
-        rule: RULE_ID,
-        category: RULE_CATEGORY_MAP[RULE_ID] || "Performance",
+        ...at,
         severity: this.defaultSeverity,
         message: `Key "${key}" exists in translations but is not used in code`,
         help: RULE_HELP_MAP[RULE_ID] || "",
         key,
-        namespace,
+        namespace: key.split(".")[0] || "default",
       });
     }
+    if (notSure > 0) diagnostics.push({ ...at, severity: "info", message: notSureMessage(notSure, anyKey), help: NOT_SURE_HELP });
 
     return diagnostics;
   },

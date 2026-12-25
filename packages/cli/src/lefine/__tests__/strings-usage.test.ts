@@ -113,18 +113,39 @@ const text = () => logs.join("\n");
 const usageCalls = () => calls.filter((c) => c.name === "strings.keys.usage");
 
 describe("what the scan sends", () => {
-  it("full keys as written, dynamic keys as patterns, bound namespaces as prefixes, partial keys as patterns under any prefix", () => {
+  it("full keys as written, dynamic keys as patterns, bound namespaces as prefixes, names under an unknown namespace as names", () => {
     const q = usageQuery([
       ...CODE,
       issue({ key: "title", bindingType: "bound-scoped", namespace: "hero" }),
       issue({ key: "cta", bindingType: "unknown-scoped" }),
       issue({ key: "${k}", isDynamic: true, pattern: "${k}" }),
     ]);
-    expect(q.codeKeys).toEqual(["nav.home", "footer.links", "nav.gone", "title"]);
-    expect(q.patterns).toEqual(["plans.*.name", "*.cta", "*.*.cta", "*.*.*.cta"]);
+    expect(q.codeKeys).toEqual(["nav.home", "footer.links", "nav.gone", "title", "cta"]);
+    expect(q.guesses).toEqual(["cta"]);
+    expect(q.patterns).toEqual(["plans.*.name"]);
     expect(q.prefixes).toEqual(["hero"]);
     // t(key) could be any key: not sent (it would match everything), and reported.
     expect(q.skipped).toEqual(["${k}"]);
+  });
+
+  it("a run-time part at the end can hold dots, and a pattern under an unknown namespace goes with one in front", () => {
+    const q = usageQuery([
+      issue({ key: "plans.${path}", isDynamic: true, pattern: "plans.${path}" }),
+      issue({ key: "step${n}_title", isDynamic: true, pattern: "step${n}_title", bindingType: "unknown-scoped" }),
+    ]);
+    expect(q.patterns).toEqual(["plans.*", "plans.*.*", "plans.*.*.*", "step*_title", "*.step*_title"]);
+    expect(q.skipped).toEqual([]);
+  });
+
+  it("t(item.key) says where it is; under a known namespace it uses that namespace only", () => {
+    const q = usageQuery(
+      [
+        issue({ file: "/app/lib/menu.tsx", line: 7, text: "t(item.key)", anyKey: true, bindingType: "root-scoped" }),
+        issue({ file: "/app/lib/menu.tsx", line: 9, text: "t(item.key)", anyKey: true, bindingType: "bound-scoped", namespace: "nav" }),
+      ],
+      "/app",
+    );
+    expect(q).toMatchObject({ codeKeys: [], prefixes: ["nav"], skipped: ["lib/menu.tsx:7 t(item.key)"] });
   });
 
   it("toPattern: one * per run-time part, and nothing that is only * and dots", () => {
@@ -183,6 +204,90 @@ describe("lefine strings unused", () => {
     await stringsUnusedCommand({ ...opts, delete: true, yes: true, approval: "apr_1" }, { scan: scan(CODE) });
     expect(calls.filter((c) => c.name === "strings.keys.delete").map((c) => c.approval)).toEqual(["apr_1"]);
   });
+});
+
+/** Every way a used key looked unused (a test on a real site, 2026-12-25). `unused --delete` can delete what this lists. */
+describe("a key the code uses is never called unused", () => {
+  const file = (path: string, text: string) => {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  };
+  const unusedJson = async (options: object = {}) => {
+    logs = [];
+    await stringsUnusedCommand({ ...opts, json: true, ...options });
+    return JSON.parse(logs.find((l) => l.startsWith("{"))!);
+  };
+  const names = (list: Array<{ namespace: string; key: string }>) => list.map((k) => `${k.namespace}.${k.key}`);
+  // Uses nav.home, plans.*.name and footer.links; nav.old is left.
+  const REST = 'const t = useStrings();\nexport const Rest = ({ id }) => [t("nav.home"), t(`plans.${id}.name`), t.raw("footer.links")];\n';
+
+  it("a namespace in a variable: used, and not reported as missing", async () => {
+    file("src/rest.tsx", REST);
+    file("src/nav.tsx", 'export function Nav({ namespace }) {\n  const t = useStrings(namespace);\n  return <a title={t("not_there")}>{t("old")}</a>;\n}\n');
+    const json = await unusedJson();
+    expect(json).toMatchObject({ unusedTotal: 0, notSureTotal: 0, missingTotal: 0, missing: [] });
+  });
+
+  it("both sides of a condition, and a t that came in as a prop", async () => {
+    file("src/rest.tsx", REST.replace('t("nav.home")', 't(id ? "nav.home" : "nav.old")'));
+    expect(await unusedJson()).toMatchObject({ unusedTotal: 0, notSureTotal: 0 });
+    file("src/rest.tsx", REST);
+    file("src/row.tsx", 'export const Row = ({ t }) => <b>{t("old")}</b>;\n');
+    expect(await unusedJson()).toMatchObject({ unusedTotal: 0, notSureTotal: 0 });
+  });
+
+  it("t(item.key): not sure about any of the rest, says where, exit 0 in CI, and --delete deletes nothing", async () => {
+    file("src/rest.tsx", REST);
+    file("src/menu.tsx", 'export function Menu({ items }) {\n  const t = useStrings();\n  return items.map((item) => t(item.key));\n}\n');
+    const json = await unusedJson({ ci: true });
+    expect(json).toMatchObject({ unusedTotal: 0, unused: [], notSureTotal: 1, skipped: ["src/menu.tsx:3 t(item.key)"] });
+    expect(names(json.notSure)).toEqual(["nav.old"]);
+
+    logs = [];
+    await stringsUnusedCommand({ ...opts, delete: true, yes: true });
+    expect(text()).toContain("Not sure if 1 key is used: the code works out a key's name at run time (src/menu.tsx:3 t(item.key)). Keep them.");
+    expect(text()).not.toContain("not used in the code");
+    expect(calls.some((c) => c.name === "strings.keys.delete")).toBe(false);
+  });
+
+  it("a name in quotes in a file the scan does not read (lib/ next to src/, .vue): not sure", async () => {
+    file("src/rest.tsx", REST);
+    expect(names((await unusedJson()).unused)).toEqual(["nav.old"]);
+    file("lib/menu.ts", 'export const menu = [{ label: "nav.old" }];\n');
+    expect(await unusedJson()).toMatchObject({ unusedTotal: 0, notSureTotal: 1 });
+    rmSync(join(dir, "lib"), { recursive: true });
+    file("src/Old.vue", "<template>{{ $t('nav.old') }}</template>\n");
+    expect(await unusedJson()).toMatchObject({ unusedTotal: 0, notSureTotal: 1 });
+  });
+
+  it("a locale file and node_modules name every key: they do not count", async () => {
+    file("src/rest.tsx", REST);
+    file("locales/en.json", '{"nav.old":"Old"}');
+    file("node_modules/x/index.js", 'export default "nav.old";');
+    expect(names((await unusedJson()).unused)).toEqual(["nav.old"]);
+  });
+
+  it("doctor: the same answer, no points for it, and never the advice to remove what it is not sure about", async () => {
+    file("src/rest.tsx", REST);
+    file("locales/en.json", JSON.stringify({ nav: { home: "Home", old: "Old" }, footer: { links: { a: "A", b: "B" } } }));
+    file("src/nav.tsx", 'export function Nav({ namespace }) {\n  const t = useStrings(namespace);\n  return t("old");\n}\n');
+    const doctor = async () => {
+      logs = [];
+      await lefineDoctorCommand({ ...opts, json: true, threshold: "0" });
+      const json = JSON.parse(logs.find((l) => l.trimStart().startsWith("{"))!);
+      return { json, keys: json.diagnostics.filter((d: { rule: string }) => ["orphan-keys", "unused-remote-key"].includes(d.rule)) };
+    };
+    expect((await doctor()).keys).toEqual([]);
+
+    file("src/nav.tsx", "export function Nav({ id }) {\n  const t = useStrings();\n  return t(id);\n}\n");
+    const { json, keys } = await doctor();
+    expect(keys).toHaveLength(1);
+    expect(keys[0]).toMatchObject({ severity: "info", help: "Keep them. The scan cannot see every use" });
+    expect(keys[0].message).toContain("Not sure if 1 key is used");
+    expect(json).toMatchObject({ unusedTotal: 0, notSureTotal: 1 });
+    expect(json.score.categories.Performance).toBe(100);
+    expect(JSON.stringify(json)).not.toContain("--delete");
+  }, 30_000);
 });
 
 describe("lefine strings missing", () => {

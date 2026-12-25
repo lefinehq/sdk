@@ -67,6 +67,30 @@ function dynamicIssueHelper(pattern: string): Issue {
   };
 }
 
+// ── a used key is never called unused ─────────────────────────────────
+
+describe("orphan-keys: what it is not sure about", () => {
+  const used = { codeKeys: new Set(["pricing.monthly"]) };
+  const base = { file: "/test/src/a.tsx", line: 3, column: 1, text: "", type: "string-variable" as const, severity: "info" as const, message: "" };
+
+  it("t(\"contact\") under a namespace in a variable uses faq.contact", () => {
+    const result = orphanKeysRule.run(ctx({ ...used, allIssues: [{ ...base, key: "contact", bindingType: "unknown-scoped" }, { ...base, key: "gen${x}", pattern: "gen${x}", isDynamic: true, bindingType: "unknown-scoped" }] }));
+    expect(result.map((d) => d.key)).toEqual(["pricing.annual", "pricing.trial"]);
+  });
+
+  it("t(item.key) can read every key: one info line, no list, no advice to remove", () => {
+    const result = orphanKeysRule.run(ctx({ ...used, allIssues: [{ ...base, text: "t(item.key)", anyKey: true, bindingType: "root-scoped" }] }));
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ severity: "info", help: "Keep them. The scan cannot see every use" });
+    expect(result[0].message).toBe("Not sure if 4 keys are used: the code works out a key's name at run time (src/a.tsx:3 t(item.key))");
+  });
+
+  it("t(item.key) under a known namespace is about that namespace only", () => {
+    const result = orphanKeysRule.run(ctx({ ...used, allIssues: [{ ...base, text: "t(item.key)", anyKey: true, bindingType: "bound-scoped", namespace: "pricing" }] }));
+    expect(result.map((d) => d.key)).toEqual(["faq.general", "faq.contact"]);
+  });
+});
+
 // ── syncAvailable skip ────────────────────────────────────────────────
 
 describe("syncAvailable skip", () => {

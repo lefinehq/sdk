@@ -51,6 +51,8 @@ export interface DoctorOptions {
   passThreshold?: number;
   /** Read only local locale files, never a CDN (the lefine CLI: its server compares instead). */
   skipRemote?: boolean;
+  /** The caller compares the keys with the code itself (the lefine CLI: strings.keys.usage), so the local rule must not. */
+  keysComparedElsewhere?: boolean;
   /** Also report likely texts as "info" (rules/code/likely-text.ts). They never lower the score. */
   likelyText?: boolean;
   /** Gets every issue the code analysis found (the lefine CLI sends the keys to its server). Not in the report. */
@@ -127,7 +129,7 @@ export async function diagnose(
 
   // 3. Sync analysis (remote CDN comparison) — run BEFORE health rules
   // so we can tell orphan-keys to skip when sync is available (avoids duplication)
-  let syncAvailable = false;
+  let syncAvailable = options.keysComparedElsewhere ?? false;
   if (!options.skipSync && context?.workspaceId && context?.projectSlug) {
     // Filter to only translation key extractions (info severity),
     // matching sync command's filtering behavior

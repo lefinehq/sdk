@@ -281,3 +281,32 @@ describe("lefine translators", () => {
     expect(r.stats.rootScopedTranslators).toBe(0);
   });
 });
+
+describe("the keys one t() call can name", () => {
+  const found = (body: string) =>
+    analyzeSourceText(`function C({ item, a, id }) {\n  const t = useTranslations("nav");\n  return ${body};\n}`, "test.tsx")
+      .issues.filter((i) => i.type === "string-variable")
+      .map((i) => (i.anyKey ? `any of ${i.namespace}` : i.isDynamic ? `~${i.pattern}` : i.key));
+
+  it("a condition and a fallback name both keys", () => {
+    expect(found('t(a ? "on" : "off")')).toEqual(["nav.on", "nav.off"]);
+    expect(found('t(a ?? "off")')).toEqual(["nav.off", "any of nav"]);
+    expect(found('t((a && "on") as string)')).toEqual(["nav.on"]);
+  });
+
+  it("text put together is a pattern; a template without a run-time part is a plain key", () => {
+    expect(found('t("plan." + id + ".name")')).toEqual(["~nav.plan.${x}.name"]);
+    expect(found("t(`home`)")).toEqual(["nav.home"]);
+  });
+
+  it("a name worked out at run time is reported once, without a key", () => {
+    expect(found("t(item.key)")).toEqual(["any of nav"]);
+    expect(found("t(a + id)")).toEqual(["any of nav"]);
+  });
+
+  it("a t() that is not a translator is left alone", () => {
+    const all = (source: string) => analyzeSourceText(source, "ease.ts").issues;
+    expect(all("const t = (x) => x * x;\nexport const y = (v) => t(v);")).toEqual([]);
+    expect(all("export const y = t(5);")).toEqual([]);
+  });
+});

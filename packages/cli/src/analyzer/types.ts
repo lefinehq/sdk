@@ -22,6 +22,8 @@ export interface Issue {
   namespace?: string;
   isDynamic?: boolean; // True if this is a dynamic key (template literal or computed)
   pattern?: string; // For dynamic keys: the pattern like 'plans.${x}.name'
+  /** t(item.key): the name is worked out at run time, so it can be any key of `namespace`, or of the whole app. Has no `key`. */
+  anyKey?: boolean;
 }
 
 export type NamespaceBindingType =

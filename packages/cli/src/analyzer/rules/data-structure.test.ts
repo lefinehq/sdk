@@ -380,13 +380,15 @@ describe("Data structure detection", () => {
 
       // Should detect all 3 keys with the "status" namespace via file-level inference
       const statusKeys = result.issues
-        .filter(i => i.namespace === "status")
+        .filter(i => i.namespace === "status" && i.key)
         .map(i => i.key);
 
       expect(statusKeys).toContain("status.operationSucceeded");
       expect(statusKeys).toContain("status.operationFailed");
       expect(statusKeys).toContain("status.operationInProgress");
       expect(statusKeys.length).toBe(3);
+      // And the call that reads one of them by a name worked out at run time.
+      expect(result.issues.filter(i => i.anyKey).map(i => i.text)).toEqual(["t(messages.success.message)"]);
     });
 
     it("should use file-level namespace when no scope-bound namespace exists", () => {

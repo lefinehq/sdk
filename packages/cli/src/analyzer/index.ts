@@ -475,8 +475,7 @@ export function analyzeSourceText(
 
     // Translation function calls
     if (ts.isCallExpression(node)) {
-      const issue = checkTranslationFunction(node, ctx);
-      if (issue) issues.push(issue);
+      issues.push(...checkTranslationFunction(node, ctx));
 
       // Toast message calls
       if (toastEnabled) {

@@ -4,7 +4,8 @@
  * comparison there is Better's, so it is off and Lefine's server does that part:
  *   - strings.check, every page: texts that break at run time (ICU, placeholders, markup) → error, Quality
  *   - strings.keys.usage: names in the code with no key → missing-in-remote (warning), keys the code never uses →
- *     unused-remote-key (info, as in Better: no points off)
+ *     unused-remote-key (info, as in Better: no points off); keys it is not sure about are one line, never a list to
+ *     remove. The local orphan-keys rule is off: it knows less and took points for the same keys
  *   - strings.releases.preview: a language that misses texts → incomplete-language (warning). An older server does not
  *     say, and then the report does not call the translations clean
  * Texts that are only likely ones (likely-text) are listed apart as info: no points off.
@@ -14,6 +15,7 @@ import type { Issue } from "../analyzer/types.js";
 import type { DoctorReport } from "../doctor/index.js";
 import type { I18nDiagnostic } from "../rules/registry.js";
 import { RULE_HELP_MAP } from "../rules/categories.js";
+import { NOT_SURE_HELP, notSureMessage } from "../utils/key-mentions.js";
 import { fail } from "./auth-commands.js";
 import { missesLine } from "./not-live.js";
 import { safeJson, safeText } from "./safe-text.js";
@@ -91,16 +93,18 @@ export async function lefineDoctorCommand(options: DoctorCommandOptions): Promis
     // The analyzer writes its --verbose log on stdout, which is one JSON object with --json (it lists every finding anyway).
     // No CDN read at all: a cloned project's config could name any host (security review). Lefine's server
     // compares instead; diagnose() reads only local locale files.
-    const local = await doctor.diagnose(target.rootDir, { skipSync: true, skipRemote: true, likelyText: true, verbose: options.verbose && !options.json, passThreshold: threshold, onIssues: (all) => (issues = all) });
+    const local = await doctor.diagnose(target.rootDir, { skipSync: true, skipRemote: true, keysComparedElsewhere: true, likelyText: true, verbose: options.verbose && !options.json, passThreshold: threshold, onIssues: (all) => (issues = all) });
 
     const keyIssues = issues.filter((i) => i.type === "string-variable" && i.severity === "info");
-    const [checks, usage, gaps] = await Promise.all([serverChecks(session.ops, session.appId), keyUsage(session.ops, session.appId, usageQuery(keyIssues)), languagesWithGaps(session.ops, session.appId)]);
+    const asked = usageQuery(keyIssues, target.rootDir);
+    const [checks, usage, gaps] = await Promise.all([serverChecks(session.ops, session.appId), keyUsage(session.ops, session.appId, asked, target.rootDir), languagesWithGaps(session.ops, session.appId)]);
     const diagnostics = [
       ...local.diagnostics,
       ...checks,
       ...usage.missing.map((m) => server("missing-in-remote", "warning", "Coverage", `"${m}" is used in the code but has no key in Lefine: users see the raw name`, "Add it with `lefine strings push` or in Lefine (`lefine strings missing` lists them)", m)),
       ...(gaps ?? []).map((l) => ({ ...server("incomplete-language", "warning", "Coverage", missesLine(l), RULE_HELP_MAP["incomplete-language"]), language: l.locale })),
       ...usage.unused.map((u) => server("unused-remote-key", "info", "Performance", `${u.namespace}.${u.key} is in Lefine but the code never uses it`, "Remove it with `lefine strings unused --delete` (a person approves it in Lefine)", u.key, u.namespace)),
+      ...(usage.notSureTotal > 0 ? [server("unused-remote-key", "info", "Performance", notSureMessage(usage.notSureTotal, asked.skipped[0]), NOT_SURE_HELP)] : []),
     ];
 
     const summary = { ...local.summary, total: diagnostics.length, errors: 0, warnings: 0, infos: 0, byCategory: {} as Record<string, number>, keysChecked: Math.max(local.summary.keysChecked, usage.keys) };
@@ -125,7 +129,7 @@ export async function lefineDoctorCommand(options: DoctorCommandOptions): Promis
       summary,
     };
 
-    if (options.json) console.log(safeJson({ app: session.appId, ...report, translationsChecked: gaps !== null, unusedTotal: usage.unusedTotal, missingTotal: usage.missingTotal }, 2));
+    if (options.json) console.log(safeJson({ app: session.appId, ...report, translationsChecked: gaps !== null, unusedTotal: usage.unusedTotal, notSureTotal: usage.notSureTotal, missingTotal: usage.missingTotal }, 2));
     else {
       // Server text and the scanned code's text go to the terminal without escape sequences (security review).
       const shown = report.diagnostics.map((d) => ({
