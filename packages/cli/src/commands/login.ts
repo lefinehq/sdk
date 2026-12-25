@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import { execFile } from "node:child_process";
+import { openBrowser } from "../utils/safe-exec.js";
 import { URL } from "node:url";
 import ora from "ora";
 import { bold, cyan, dim, green, red, yellow } from "../utils/colors.js";
@@ -113,17 +113,8 @@ async function loginWithBrowser(apiUrl: string, json?: boolean): Promise<void> {
   console.log(cyan(`  ${loginUrl}`));
   console.log();
 
-  const openCmd =
-    process.platform === "darwin"
-      ? "open"
-      : process.platform === "win32"
-        ? "cmd"
-        : "xdg-open";
-
-  const openArgs =
-    process.platform === "win32" ? ["/c", "start", loginUrl] : [loginUrl];
-
-  execFile(openCmd, openArgs, () => {});
+  // The URL is printed above, so a browser that does not start is fine.
+  openBrowser(loginUrl);
 
   const spinner = ora("Waiting for authentication...").start();
 

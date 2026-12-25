@@ -43,6 +43,9 @@ function parseEnvFile(filePath: string): Record<string, string> {
   return vars;
 }
 
+/** The variables that came from the project's .env files. They are for this CLI: programs it starts do not get them (safe-exec.ts). */
+export const fromEnvFiles = new Set<string>();
+
 /**
  * Load .env files into process.env.
  * Shell variables take precedence — only sets vars that don't already exist.
@@ -60,6 +63,7 @@ export function loadEnvFiles(dir?: string): void {
       // Don't override existing shell/CI variables
       if (process.env[key] === undefined) {
         process.env[key] = value;
+        fromEnvFiles.add(key);
       }
     }
   }

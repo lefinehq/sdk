@@ -24,6 +24,7 @@ import { spawn, spawnSync, type ChildProcess, type SpawnOptions, type SpawnSyncO
 import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { posix, win32 } from "node:path";
+import { fromEnvFiles } from "./load-env.js";
 
 type SpawnFn = (file: string, args: string[], options: SpawnOptions) => ChildProcess;
 type SpawnSyncFn = (file: string, args: string[], options: SpawnSyncOptions) => SpawnSyncReturns<Buffer | string>;
@@ -139,6 +140,7 @@ export function trustedPathDirs(deps: ExecDeps = {}): string[] {
 /**
  * The environment every child gets: the caller's, with PATH rebuilt from the trusted entries (one key, whatever case
  * variants there were) and, on Windows, NoDefaultCurrentDirectoryInExePath set to "1" (one key, every other case variant removed).
+ * What the project's .env files added is for this CLI, not for the programs it starts.
  */
 export function trustedEnv(deps: ExecDeps = {}): NodeJS.ProcessEnv {
   const platform = deps.platform ?? process.platform;
@@ -147,7 +149,7 @@ export function trustedEnv(deps: ExecDeps = {}): NodeJS.ProcessEnv {
   const out: NodeJS.ProcessEnv = {};
   let pathKey: string | undefined;
   for (const [key, value] of Object.entries(base)) {
-    if (value === undefined) continue;
+    if (value === undefined || (!deps.env && fromEnvFiles.has(key))) continue;
     const lower = key.toLowerCase();
     if (win && lower === NO_CWD_LOOKUP.toLowerCase()) continue;
     if (win ? lower === "path" : key === "PATH") {
