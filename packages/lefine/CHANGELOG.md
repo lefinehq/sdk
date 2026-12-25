@@ -16,6 +16,7 @@
 
 ### Patch Changes
 
+- `lefine strings push --all`: source texts that wait for a person's yes are no longer a failure. A run that is `partial` with nothing dropped and the step `Changed source texts` waiting prints that step's detail (how many, the first keys, the link), goes on with the other languages and exits 0. In `--json`, that language has `waiting: true` and `detail`. Any other `partial` run still stops the push and exits 1.
 - Each language is downloaded once. The loader no longer asks for `messages.ir.json` next to `translations.json` (the same texts, compiled), which doubled the download per language. The verified texts are compiled locally, once per version. A compiled form saved with a device copy or snapshot is still used.
 - The workflow lines of `lefine ci trust add` name the source language (`--locale en`). Without it the push takes the language from an old i18n config in the repository, and that can be another one.
 - The MCP tool `lefine_import_locale_files` warns first when an import replaces translations that are in Lefine: how many, how many a person wrote or approved, and which. Then it needs the plan id of that dry run (`confirmPlan`).

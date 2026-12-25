@@ -159,6 +159,51 @@ describe("lefine strings push", () => {
     expect(ops(calls)).toEqual(["strings.import.preview"]);
   });
 
+  /** A source push whose changed texts wait for a person's yes (finding 36): `partial`, nothing dropped. */
+  const WAITS = "2 changed source texts wait for a person's yes: common.hello, common.bye. Answer at https://dash.lefine.ai/apps/app_web1";
+  const WAITING = (dropped = 0) =>
+    RUN("partial", {
+      steps: [
+        { name: "upload", status: "succeeded", detail: "1 file" },
+        { name: "Changed source texts", status: "waiting", detail: WAITS },
+      ],
+      tally: { created: 1, updated: 0, skipped: 0, dropped },
+    });
+  const applyByLocale = (run: (locale: string) => unknown) => ({
+    "strings.import.preview": () => PREVIEW,
+    "strings.import.apply": (input: { locale: string }) => run(input.locale),
+  });
+
+  it("--all: source texts that wait for a person are not a failure; the other languages are pushed and it exits 0", async () => {
+    writeFileSync(join(dir, "locales", "tr.json"), JSON.stringify({ common: { hello: "Merhaba" } }));
+    opsServer(applyByLocale((locale) => (locale === "en" ? WAITING() : RUN("succeeded"))));
+    await stringsPushCommand({ ...target(), all: true, yes: true });
+    expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => c.body.input.locale)).toEqual(["en", "tr"]);
+    const text = logs.join("\n");
+    expect(text).toContain(WAITS);
+    expect(text).not.toContain("did not finish cleanly");
+  });
+
+  it("--all --json names the waiting language: waiting: true with the step's text", async () => {
+    writeFileSync(join(dir, "locales", "tr.json"), JSON.stringify({ common: { hello: "Merhaba" } }));
+    opsServer(applyByLocale((locale) => (locale === "en" ? WAITING() : RUN("succeeded"))));
+    await stringsPushCommand({ ...target(), all: true, yes: true, json: true });
+    const result = JSON.parse(logs.at(-1)!);
+    expect(result).toMatchObject({ ok: true, applied: true });
+    expect(result.locales.map((l: { locale: string; waiting?: boolean; detail?: string }) => [l.locale, l.waiting ?? false, l.detail ?? null])).toEqual([
+      ["en", true, WAITS],
+      ["tr", false, null],
+    ]);
+  });
+
+  it("--all: a waiting run with a dropped key beside it is still a failure: it stops and exits 1", async () => {
+    writeFileSync(join(dir, "locales", "tr.json"), JSON.stringify({ common: { hello: "Merhaba" } }));
+    opsServer(applyByLocale((locale) => (locale === "en" ? WAITING(1) : RUN("succeeded"))));
+    await expect(stringsPushCommand({ ...target(), all: true, yes: true })).rejects.toThrow("exit:1");
+    expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => c.body.input.locale)).toEqual(["en"]);
+    expect(logs.join("\n")).toContain("did not finish cleanly");
+  });
+
   it("fails in CI without --yes, after showing the counts, and applies nothing", async () => {
     opsServer({ "strings.import.preview": () => PREVIEW, "strings.import.apply": () => ({}) });
     await expect(stringsPushCommand({ ...target() })).rejects.toThrow("exit:1");

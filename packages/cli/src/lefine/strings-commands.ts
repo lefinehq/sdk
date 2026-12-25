@@ -270,8 +270,25 @@ export interface PushResult {
   /** --no-overwrite: texts of the file that were left out because Lefine has another one. `keys` names the first 20. */
   kept?: { texts: number; keys: string[] };
   runs: Run[];
-  /** Runs that did not finish cleanly. */
+  /** Runs that did not finish cleanly. A run whose changed source texts only wait for a person is not one. */
   bad: Run[];
+  /** Changed source texts wait for a person's yes in Lefine (finding 36). */
+  waiting?: true;
+  /** What the waiting step says: how many, the first keys, the link where a person answers. */
+  detail?: string;
+}
+
+/** The step a source push leaves waiting when it would change source texts that need a person's yes. */
+export const WAITING_STEP = "Changed source texts";
+
+/**
+ * A run that only waits for a person: `partial`, nothing dropped, and the step `Changed source texts` waiting. The
+ * push did its part (new texts are in), so it is not a failure. Any other `partial` is. Returns that step's detail.
+ */
+export function waitingDetail(run: Run): string | null {
+  if (run.status !== "partial" || num(run.tally?.dropped) !== 0) return null;
+  const step = run.steps.find((st) => st.name === WAITING_STEP && st.status === "waiting");
+  return step ? step.detail : null;
 }
 
 export async function stringsPushCommand(options: PushOptions, ask: Ask = confirm): Promise<void> {
@@ -283,7 +300,7 @@ export async function stringsPushCommand(options: PushOptions, ask: Ask = confir
     const source = other ? { locale: other.locale, messages: {} as RemoteTranslations, path: resolve(options.file!) } : readSource(target, options);
     await refuseToReplace(session, [{ source, other }], options);
     const result = await pushOne(session, source, other, options, ask);
-    out(options.json, { applied: result.applied, tally: result.tally, ...(result.replaces ? { replaces: result.replaces } : {}), ...(result.kept ? { kept: result.kept } : {}), ...(result.runs.length ? { runs: result.runs } : {}) }, () => {});
+    out(options.json, { applied: result.applied, tally: result.tally, ...(result.replaces ? { replaces: result.replaces } : {}), ...(result.kept ? { kept: result.kept } : {}), ...(result.waiting ? { waiting: true, detail: result.detail } : {}), ...(result.runs.length ? { runs: result.runs } : {}) }, () => {});
     if (result.bad.length > 0) process.exit(1);
   } catch (err) {
     fail(err, options.json);
@@ -465,6 +482,7 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
   const sent: string[] = [];
   const total = { created: 0, updated: 0, skipped: 0, dropped: 0 };
   let warned = false;
+  const waits = () => runs.map(waitingDetail).filter((d): d is string => d !== null);
   const result = (applied: boolean): PushResult => ({
     locale: source.locale,
     applied,
@@ -472,7 +490,8 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
     ...(warned ? { replaces: replacedBy(previews) } : {}),
     ...(kept.length > 0 ? { kept: { texts: kept.length, keys: kept.slice(0, 20) } } : {}),
     runs,
-    bad: runs.filter((r) => r.status !== "succeeded"),
+    bad: runs.filter((r) => r.status !== "succeeded" && waitingDetail(r) === null),
+    ...(waits().length ? { waiting: true as const, detail: waits().join("\n") } : {}),
   });
   const where = (from: number) => {
     const left = inputs.slice(from).map((i) => i.namespace);
@@ -544,7 +563,8 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
   console.log();
   if (runs.length === 0) console.log(`  Nothing to push. Lefine already has ${kept.length > 0 ? "a text for each of these keys" : "these texts"}.`);
   else if (done.bad.length === 0) console.log(`  ${green("✓")} Pushed ${plural(total.created + total.updated, "text")}${isSource ? "" : ` in ${s(source.locale)}`}.`);
-  else {
+  if (done.bad.length === 0 && done.waiting) for (const line of done.detail!.split("\n")) console.log(yellow(`  Waiting for a person: ${s(line)}`));
+  if (done.bad.length > 0) {
     console.log(red(`  ${plural(done.bad.length, "namespace")} did not finish cleanly:`));
     for (const r of done.bad) for (const step of r.steps) console.log(`    ${s(step.name)}: ${s(step.status)} ${dim(s(step.detail))}`);
     if (done.bad[0]?.failure) console.log(red(`  ${s(done.bad[0].failure.reason)} ${s(done.bad[0].failure.fixAction)}`));
