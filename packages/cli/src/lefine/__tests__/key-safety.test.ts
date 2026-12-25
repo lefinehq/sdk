@@ -99,17 +99,25 @@ it("no lefine module imports the project env-file loader", () => {
 });
 
 describe("opening the browser", () => {
+  // The program is an absolute path, found in a trusted PATH folder (Linux) or fixed (macOS, Windows). Windows is faked here.
+  const linux = { env: { PATH: "/usr/bin" }, cwd: "/work/repo", home: "/home/a", isFile: (f: string) => f === "/usr/bin/xdg-open" };
   it("accepts only http and https", () => {
-    expect(browserCommand("https://dash.lefine.ai/device?code=AB", "linux")).toEqual(["xdg-open", ["https://dash.lefine.ai/device?code=AB"]]);
-    expect(browserCommand("file:///etc/passwd", "linux")).toBeNull();
+    expect(browserCommand("https://dash.lefine.ai/device?code=AB", "linux", linux)).toEqual(["/usr/bin/xdg-open", ["https://dash.lefine.ai/device?code=AB"]]);
+    expect(browserCommand("file:///etc/passwd", "linux", linux)).toBeNull();
     expect(browserCommand("javascript:alert(1)", "darwin")).toBeNull();
     expect(browserCommand("calc.exe", "win32")).toBeNull();
   });
 
-  it("never goes through cmd on Windows, even with shell metacharacters", () => {
-    const command = browserCommand("https://x.example/a?b=1&calc", "win32")!;
-    expect(command[0]).toBe("rundll32");
-    expect(command[0]).not.toBe("cmd");
+  it("macOS opens with /usr/bin/open; Linux without xdg-open in a trusted folder opens nothing", () => {
+    expect(browserCommand("https://dash.lefine.ai/x", "darwin")).toEqual(["/usr/bin/open", ["https://dash.lefine.ai/x"]]);
+    expect(browserCommand("https://dash.lefine.ai/x", "linux", { ...linux, isFile: () => false })).toBeNull();
+  });
+
+  it("never goes through cmd on Windows, even with shell metacharacters, and starts rundll32 by its absolute path", () => {
+    const win = { env: { SystemRoot: "C:\\Windows" }, cwd: "C:\\Users\\a\\repo", home: "C:\\Users\\a" };
+    const command = browserCommand("https://x.example/a?b=1&calc", "win32", win)!;
+    expect(command[0]).toBe("C:\\Windows\\System32\\rundll32.exe");
+    expect(command[0].toLowerCase()).not.toContain("cmd");
     expect(command[1]).toEqual(["url.dll,FileProtocolHandler", "https://x.example/a?b=1&calc"]);
   });
 });

@@ -3,7 +3,7 @@
  * callback, so it works over SSH and in containers.
  */
 
-import { execFile } from "node:child_process";
+import { browserCommand as safeBrowserCommand, openBrowser, type ExecDeps } from "../utils/safe-exec.js";
 import { bold, cyan, dim, green, red } from "../utils/colors.js";
 import { hideKeys, safeJson, safeText } from "./safe-text.js";
 import {
@@ -56,21 +56,14 @@ export interface LoginDeps {
 const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /**
- * Command that opens `raw` in a browser, or null when it is not a plain
- * http(s) URL. The URL comes from the server, so it is parsed first, and on
- * Windows it never goes through `cmd` (its metacharacters, like `&`, run commands).
+ * Command that opens `raw` in a browser, or null when it is not a plain http(s) URL. The URL comes from the server, so
+ * it is parsed first, it never goes through `cmd` on Windows (its metacharacters, like `&`, run commands), and the
+ * program is an absolute path: /usr/bin/open, %SystemRoot%\System32\rundll32.exe, or xdg-open from the trusted PATH.
+ * (A bare `rundll32` is looked up in the current folder first on Windows, and the current folder is the repository.)
  */
-export function browserCommand(raw: string, platform: NodeJS.Platform = process.platform): [string, string[]] | null {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  if (platform === "darwin") return ["open", [url.href]];
-  if (platform === "win32") return ["rundll32", ["url.dll,FileProtocolHandler", url.href]];
-  return ["xdg-open", [url.href]];
+export function browserCommand(raw: string, platform: NodeJS.Platform = process.platform, deps: ExecDeps = {}): [string, string[]] | null {
+  const command = safeBrowserCommand(raw, { ...deps, platform });
+  return command ? [command.file, command.args] : null;
 }
 
 const on = (v: string | undefined) => v !== undefined && v !== "" && v !== "0" && v.toLowerCase() !== "false";
@@ -85,14 +78,7 @@ export const browserAllowed = (env: NodeJS.ProcessEnv = process.env, tty: boolea
 
 export function openInBrowser(url: string): void {
   if (!browserAllowed()) return;
-  const command = browserCommand(url);
-  if (!command) return; // the URL is printed anyway
-  try {
-    // No browser (SSH, container) is fine: the URL is printed anyway.
-    execFile(command[0], command[1], () => {}).on("error", () => {});
-  } catch {
-    /* ignore */
-  }
+  openBrowser(url); // no browser (SSH, container) or a URL that is not http(s) is fine: the URL is printed anyway
 }
 
 export interface LoginOptions extends GlobalOptions {

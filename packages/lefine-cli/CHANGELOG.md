@@ -13,6 +13,7 @@ Same source as `lefine` 0.12.0. What changes in the terminal:
 - `lefine init --create` stops when the workspace already has an app with that name. `--new` makes a second one.
 - `lefine doctor`, `lefine strings publish` and `lefine strings status` name the languages that still miss texts.
 - A key is never printed, and `--json` always gives one JSON object on stdout.
+- Safer start of other programs on Windows.
 
 The full list is in the `lefine` 0.12.0 changelog.
 

@@ -5,7 +5,7 @@
  * a name: an id survives renames and moves (names broke apps before). A file the app has is never replaced.
  */
 
-import { spawnSync } from "node:child_process";
+import { runSyncInherit, type ExecDeps } from "../utils/safe-exec.js";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { select } from "@inquirer/prompts";
@@ -49,7 +49,16 @@ export type PickApp = (apps: AppSummary[]) => Promise<AppSummary>;
 export type RunInstall = (cmd: [string, ...string[]], cwd: string, json?: boolean) => boolean;
 
 const ask: PickApp = (apps) => select({ message: "Which app?", choices: apps.map((a) => ({ name: `${a.name} (${a.slug})`, value: a })) });
-const runInstall: RunInstall = ([bin, ...args], cwd, json) => spawnSync(bin, args, { cwd, stdio: ["inherit", json ? 2 : "inherit", "inherit"], shell: process.platform === "win32" }).status === 0;
+/**
+ * The install runs in the project folder, which is the repository: the package manager is found in PATH only and started
+ * without a shell. When it cannot be found, or is a start file this CLI cannot read, nothing runs and the caller prints
+ * the command. With --json its output goes to stderr: stdout holds the one JSON answer.
+ */
+export const runInstallWith =
+  (deps: ExecDeps = {}): RunInstall =>
+  ([bin, ...args], cwd, json) =>
+    runSyncInherit(bin, args, cwd, deps, json ? 2 : "inherit") === 0;
+const runInstall: RunInstall = runInstallWith();
 
 /** The first plain text of the app's live source locale, for the starter page; null when nothing is live yet. */
 async function liveSample(cdn: string, app: AppSummary): Promise<SampleText | null> {

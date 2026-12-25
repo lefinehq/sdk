@@ -13,8 +13,8 @@
  * diagnose() vs scan() pattern: pure data vs UI concerns.
  */
 
-import { execFileSync } from "node:child_process";
 import { relative } from "node:path";
+import { runSyncText, type ExecDeps } from "../utils/safe-exec.js";
 import { collectFiles } from "../analyzer/file-collector.js";
 import { analyzeFile } from "../analyzer/index.js";
 import type { Issue, LintConfig } from "../analyzer/types.js";
@@ -548,26 +548,24 @@ function mapIssueTypeToRuleId(issue: Issue): string {
 
 // ── Git Info ────────────────────────────────────────────────────────
 
-function getGitInfo(): DoctorReport["git"] {
-  try {
-    const commit = execFileSync("git", ["rev-parse", "HEAD"], {
-      encoding: "utf-8",
-    }).trim();
-    const ref = execFileSync(
-      "git",
-      ["symbolic-ref", "--short", "HEAD"],
-      { encoding: "utf-8" },
-    ).trim();
-
-    return {
-      commit,
-      ref,
-      // GitHub Actions env vars
-      actor: process.env.GITHUB_ACTOR,
-      repository: process.env.GITHUB_REPOSITORY,
-      repositoryId: process.env.GITHUB_REPOSITORY_ID,
-    };
-  } catch {
-    return undefined;
-  }
+/**
+ * The commit and branch of the folder the CLI runs in, or undefined (not a repository, or no git).
+ * git is looked up in PATH only, by absolute path: never by bare name, which on Windows finds a `git.exe` in the
+ * current folder (the repository) first. `core.fsmonitor` is turned off: these two commands do not run it
+ * (checked with a repository that sets it), but the repository's own config is untrusted input to git.
+ */
+export function getGitInfo(deps: ExecDeps = {}): DoctorReport["git"] {
+  const git = (...args: string[]) => runSyncText("git", ["-c", "core.fsmonitor=false", ...args], undefined, deps)?.trim();
+  const commit = git("rev-parse", "HEAD");
+  const ref = git("symbolic-ref", "--short", "HEAD");
+  if (!commit || !ref) return undefined;
+  const env = deps.env ?? process.env;
+  return {
+    commit,
+    ref,
+    // GitHub Actions env vars
+    actor: env.GITHUB_ACTOR,
+    repository: env.GITHUB_REPOSITORY,
+    repositoryId: env.GITHUB_REPOSITORY_ID,
+  };
 }

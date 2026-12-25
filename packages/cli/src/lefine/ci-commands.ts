@@ -4,7 +4,8 @@
  * the CLI opens the page and waits, as for a publish.
  */
 
-import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { capture, type ExecDeps } from "../utils/safe-exec.js";
 import { bold, cyan, dim, green } from "../utils/colors.js";
 import { fail, out } from "./auth-commands.js";
 import { callWithApproval } from "./client.js";
@@ -29,15 +30,15 @@ const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
-/** `gh api repos/OWNER/NAME --jq .id`, when gh is installed and signed in (it also reads private repositories). */
-const ghRepoId = (repository: string): Promise<string | null> =>
-  new Promise((done) => {
-    try {
-      execFile("gh", ["api", `repos/${repository}`, "--jq", ".id"], { timeout: 15_000 }, (err, stdout) => done(err ? null : stdout.trim() || null));
-    } catch {
-      done(null);
-    }
-  });
+/**
+ * `gh api repos/OWNER/NAME --jq .id`, when gh is installed and signed in (it also reads private repositories).
+ * gh is found in PATH only (never the current folder) and started without a shell; when it is not there nothing is
+ * started and the answer is null, so the caller asks GitHub's API instead.
+ */
+export async function ghRepoId(repository: string, deps: ExecDeps = {}): Promise<string | null> {
+  const r = await capture("gh", ["api", `repos/${repository}`, "--jq", ".id"], { timeoutMs: 15_000, spawnCwd: deps.home ?? homedir(), ...deps });
+  return r.refused || r.code !== 0 ? null : r.stdout.trim() || null;
+}
 
 /**
  * GitHub's numeric id for a repository: --repository-id, else `gh`, else GitHub's API (GITHUB_TOKEN or GH_TOKEN for a
@@ -52,7 +53,7 @@ export async function repositoryIdOf(
     if (!/^\d{1,20}$/.test(given)) throw new Error("--repository-id is GitHub's numeric id (gh api repos/OWNER/NAME --jq .id).");
     return given;
   }
-  const fromGh = await (deps.gh ?? ghRepoId)(repository);
+  const fromGh = await (deps.gh ?? ((r) => ghRepoId(r)))(repository);
   if (fromGh && /^\d{1,20}$/.test(fromGh)) return fromGh;
   const env = deps.env ?? process.env;
   const token = env.GITHUB_TOKEN || env.GH_TOKEN;
