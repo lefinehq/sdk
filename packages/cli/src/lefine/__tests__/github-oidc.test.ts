@@ -114,9 +114,10 @@ describe("lefine ci trust", () => {
   });
 
   it("the workflow lines need id-token: write and no LEFINE_TOKEN", () => {
-    const snippet = workflowSnippet("app_web1");
+    const snippet = workflowSnippet("app_web1", "tr");
     expect(snippet).toContain("id-token: write");
-    expect(snippet).toContain("--project app_web1");
+    // Without --locale an old i18n config in the repository can name another language than the app's source.
+    expect(snippet).toContain("strings push --yes --project app_web1 --locale tr\n");
     expect(snippet).not.toContain("secrets.");
   });
 

@@ -11,7 +11,7 @@ import { callWithApproval } from "./client.js";
 import { rerunWith } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
 import { type Approvals, sameApp, waitFor } from "./strings-manage.js";
-import { openSession, resolveTarget, type StringsOptions } from "./strings-commands.js";
+import { canonicalLocale, openSession, resolveTarget, type StringsOptions } from "./strings-commands.js";
 
 interface Trust {
   id: string;
@@ -68,15 +68,18 @@ export async function repositoryIdOf(
   throw new Error(`Could not find ${s(repository)} on GitHub. For a private repository, sign in with \`gh auth login\` or pass --repository-id (gh api repos/${s(repository)} --jq .id).`);
 }
 
-/** The workflow lines a person copies after adding a trust. */
-export function workflowSnippet(appId: string): string {
+/**
+ * The workflow lines a person copies after adding a trust. `--locale` says that the file is in the app's source language:
+ * without it the push takes the language from an i18n config in the repository, and an old one can name another.
+ */
+export function workflowSnippet(appId: string, sourceLocale: string): string {
   return [
     "permissions:",
     "  id-token: write   # lets the job ask GitHub for its OIDC token",
     "  contents: read",
     "steps:",
     "  - uses: actions/checkout@v4",
-    `  - run: npx lefine strings push --yes --project ${appId}`,
+    `  - run: npx lefine strings push --yes --project ${appId} --locale ${sourceLocale}`,
     "    # no LEFINE_TOKEN: the CLI signs in with the run's GitHub token",
   ].join("\n");
 }
@@ -100,14 +103,14 @@ export async function ciTrustAddCommand(repository: string, options: TrustAddOpt
     const level = options.level ?? "write";
     if (!["read", "write", "publish"].includes(level)) throw new Error("--level takes read, write or publish.");
     const ref = options.ref === undefined ? undefined : options.ref.startsWith("refs/") ? options.ref : `refs/heads/${options.ref}`;
-    const { ops, appId } = await openSession(options, await resolveTarget(options));
+    const { ops, appId, app } = await openSession(options, await resolveTarget(options));
     const repositoryId = await repositoryIdOf(repository, options.repositoryId, deps);
     const input = { appId, repository, repositoryId, level, ...(ref ? { ref } : {}), ...(options.environment ? { environment: options.environment } : {}) };
     const trust = await callWithApproval<Trust>(ops, "strings.ci.trusts.add", input, waitFor("A trusted repository can sign in to this app", options.json, deps, rerunWith(["ci", "trust", "add", repository], { "--repository-id": String(repositoryId), "--ref": ref, "--environment": options.environment, "--level": level, ...sameApp(options) }), options.approval));
     out(options.json, trust, () => {
       console.log(`\n  ${green("✓")} ${s(trust.repository)} can sign in to ${s(appId)} from GitHub Actions${trust.ref ? ` on ${s(trust.ref)}` : ""}. Keys last 15 minutes.`);
       console.log(dim("\n  In the workflow:\n"));
-      for (const line of workflowSnippet(appId).split("\n")) console.log(`    ${line}`);
+      for (const line of workflowSnippet(s(appId), s(canonicalLocale(app.sourceLocale))).split("\n")) console.log(`    ${line}`);
       console.log();
     });
   } catch (err) {
