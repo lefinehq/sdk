@@ -19,6 +19,7 @@
  */
 
 import type { Analytics } from "../analytics/core.js";
+import { clientInfoHeaders } from "../client-info.js";
 import { isUnpublished, manifestUrl, sdkRuntime } from "../manifest-request.js";
 import { cdnLocale } from "../locale.js";
 import type { MessageTree } from "./ir.js";
@@ -230,7 +231,7 @@ export function createStringsLoader(config: LoaderConfig): StringsLoader {
   const failedAt = new Map<string, number>();
 
   const get = (url: string, headers: Record<string, string> = {}) =>
-    doFetch(url, { headers: { Accept: "application/json", ...headers }, cache: "no-store", signal: AbortSignal.timeout(timeout) });
+    doFetch(url, { headers: { Accept: "application/json", ...clientInfoHeaders(), ...headers }, cache: "no-store", signal: AbortSignal.timeout(timeout) });
 
   // ── The device copy (config.storage). Only what was verified is written; what is read is checked again, and a
   // broken or foreign value is ignored. Storage errors never reach the app: it is a cache.
