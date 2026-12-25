@@ -5,16 +5,21 @@
  *   - strings.check, every page: texts that break at run time (ICU, placeholders, markup) → error, Quality
  *   - strings.keys.usage: names in the code with no key → missing-in-remote (warning), keys the code never uses →
  *     unused-remote-key (info, as in Better: no points off)
+ *   - strings.releases.preview: a language that misses texts → incomplete-language (warning). An older server does not
+ *     say, and then the report does not call the translations clean
+ * Texts that are only likely ones (likely-text) are listed apart as info: no points off.
  */
 
 import type { Issue } from "../analyzer/types.js";
 import type { DoctorReport } from "../doctor/index.js";
 import type { I18nDiagnostic } from "../rules/registry.js";
+import { RULE_HELP_MAP } from "../rules/categories.js";
 import { fail } from "./auth-commands.js";
+import { missesLine } from "./not-live.js";
 import { safeJson, safeText } from "./safe-text.js";
 import { openSession, resolveTarget, type StringsOptions } from "./strings-commands.js";
 import { keyUsage, usageQuery } from "./strings-usage.js";
-import type { CheckPage } from "./types.js";
+import type { CheckPage, IncompleteLanguage, ReleasePreview } from "./types.js";
 
 export interface DoctorCommandOptions extends StringsOptions {
   verbose?: boolean;
@@ -49,6 +54,19 @@ async function serverChecks(ops: Parameters<typeof keyUsage>[0], appId: string):
   return out;
 }
 
+/**
+ * The languages that miss texts, or null when nobody could say: an older server leaves the field out, and a preview that
+ * fails must not fail a doctor that passes today.
+ */
+async function languagesWithGaps(ops: Parameters<typeof keyUsage>[0], appId: string): Promise<IncompleteLanguage[] | null> {
+  try {
+    const { incomplete } = await ops.callOp<ReleasePreview>("strings.releases.preview", { appId });
+    return Array.isArray(incomplete) ? incomplete : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function lefineDoctorCommand(options: DoctorCommandOptions): Promise<void> {
   try {
     const started = performance.now();
@@ -70,16 +88,18 @@ export async function lefineDoctorCommand(options: DoctorCommandOptions): Promis
       throw err;
     }
     let issues: Issue[] = [];
+    // The analyzer writes its --verbose log on stdout, which is one JSON object with --json (it lists every finding anyway).
     // No CDN read at all: a cloned project's config could name any host (security review). Lefine's server
     // compares instead; diagnose() reads only local locale files.
-    const local = await doctor.diagnose(target.rootDir, { skipSync: true, skipRemote: true, verbose: options.verbose, passThreshold: threshold, onIssues: (all) => (issues = all) });
+    const local = await doctor.diagnose(target.rootDir, { skipSync: true, skipRemote: true, likelyText: true, verbose: options.verbose && !options.json, passThreshold: threshold, onIssues: (all) => (issues = all) });
 
     const keyIssues = issues.filter((i) => i.type === "string-variable" && i.severity === "info");
-    const [checks, usage] = await Promise.all([serverChecks(session.ops, session.appId), keyUsage(session.ops, session.appId, usageQuery(keyIssues))]);
+    const [checks, usage, gaps] = await Promise.all([serverChecks(session.ops, session.appId), keyUsage(session.ops, session.appId, usageQuery(keyIssues)), languagesWithGaps(session.ops, session.appId)]);
     const diagnostics = [
       ...local.diagnostics,
       ...checks,
       ...usage.missing.map((m) => server("missing-in-remote", "warning", "Coverage", `"${m}" is used in the code but has no key in Lefine: users see the raw name`, "Add it with `lefine strings push` or in Lefine (`lefine strings missing` lists them)", m)),
+      ...(gaps ?? []).map((l) => ({ ...server("incomplete-language", "warning", "Coverage", missesLine(l), RULE_HELP_MAP["incomplete-language"]), language: l.locale })),
       ...usage.unused.map((u) => server("unused-remote-key", "info", "Performance", `${u.namespace}.${u.key} is in Lefine but the code never uses it`, "Remove it with `lefine strings unused --delete` (a person approves it in Lefine)", u.key, u.namespace)),
     ];
 
@@ -90,15 +110,22 @@ export async function lefineDoctorCommand(options: DoctorCommandOptions): Promis
       else if (d.severity === "warning") summary.warnings++;
       else summary.infos++;
     }
+    const total = score.calculateHealthScore(diagnostics, threshold);
+    // One warning is 0.15 points and rounds back to 100: an app that misses texts is never 100.
+    if (gaps && gaps.length > 0) {
+      total.total = Math.min(total.total, 99);
+      total.categories.Coverage = Math.min(total.categories.Coverage, 99);
+      total.passed = total.total >= threshold;
+    }
     const report: DoctorReport = {
       ...local,
       durationMs: Math.round(performance.now() - started),
       diagnostics,
-      score: score.calculateHealthScore(diagnostics, threshold),
+      score: total,
       summary,
     };
 
-    if (options.json) console.log(safeJson({ app: session.appId, ...report, unusedTotal: usage.unusedTotal, missingTotal: usage.missingTotal }, 2));
+    if (options.json) console.log(safeJson({ app: session.appId, ...report, translationsChecked: gaps !== null, unusedTotal: usage.unusedTotal, missingTotal: usage.missingTotal }, 2));
     else {
       // Server text and the scanned code's text go to the terminal without escape sequences (security review).
       const shown = report.diagnostics.map((d) => ({
@@ -109,7 +136,7 @@ export async function lefineDoctorCommand(options: DoctorCommandOptions): Promis
         ...(d.key !== undefined ? { key: safeText(d.key) } : {}),
         ...(d.namespace !== undefined ? { namespace: safeText(d.namespace) } : {}),
       }));
-      (await import("../reporters/doctor-eslint.js")).reportEslint({ ...report, diagnostics: shown }, options.verbose, "lefine");
+      (await import("../reporters/doctor-eslint.js")).reportEslint({ ...report, diagnostics: shown }, options.verbose, "lefine", gaps === null ? { Coverage: "no missing keys, translations not checked" } : {});
     }
     if (!report.score.passed) process.exit(1);
   } catch (err) {

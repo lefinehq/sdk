@@ -4,6 +4,7 @@
  * Compares local t() calls with Better i18n cloud translations
  */
 
+import { readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import ora from "ora";
 import { collectFiles } from "../analyzer/file-collector.js";
@@ -279,7 +280,7 @@ export async function syncCommand(options: SyncOptions) {
         };
         console.log(JSON.stringify(output, null, 2));
       } else {
-        // Unused verification (Grep) in verbose mode
+        // Unused verification (source search) in verbose mode
         let verificationResults = null;
         if (options.verbose) {
           verificationResults = await verifyUnusedKeys(metrics.unused, rootDir);
@@ -608,7 +609,7 @@ function reportComparisonReport(
     }
 
     if (verificationResults && verificationResults.length > 0) {
-      console.log(dim("\n🔍 Unused Verification Sample (Grep Check):"));
+      console.log(dim("\n🔍 Unused Verification Sample (Source Check):"));
       for (const res of verificationResults) {
         console.log(`  - ${res.key}: ${res.found ? green(`FOUND (${res.count} times)`) : yellow("NOT FOUND")}`);
       }
@@ -768,41 +769,52 @@ function renderTree(groups: Record<string, MissingKeyEntry[]> | Record<string, s
   }
 }
 
+/** A file bigger than this is skipped: source files are small, a huge one is a bundle or data. */
+const VERIFY_MAX_FILE_BYTES = 2 * 1024 * 1024;
+
 /**
- * Verify if "unused" keys are really unused by performing a plain grep/search
+ * Verify if "unused" keys are really unused by searching the project's source for the last part of the key.
+ *
+ * It counts the .tsx/.jsx/.ts/.js lines that hold the term, in Node: no program is started, so it also works
+ * where grep does not exist (Windows). The key names come from the remote project, so a term is a plain string,
+ * never a pattern. The folders the scanner always skips (node_modules, .git, dist, build, out, .next, __tests__,
+ * __mocks__), symbolic links and files over 2 MiB are skipped.
  */
-async function verifyUnusedKeys(unused: Record<string, string[]>, rootDir: string) {
-  const allUnused = Object.values(unused).flat();
+export async function verifyUnusedKeys(unused: Record<string, string[]>, rootDir: string) {
+  const allUnused = Object.values(unused)
+    .flat()
+    .filter((key): key is string => typeof key === "string");
   if (allUnused.length === 0) return [];
 
   // Pick 10 random keys to sample
   const sample = allUnused.sort(() => 0.5 - Math.random()).slice(0, 10);
-  const results = [];
 
-  for (const key of sample) {
-    // Extract the last part after the final dot for grep search
-    // e.g., "user_dropdown.student_view_only_available_in_class_dashboard"
-    // → search for "student_view_only_available_in_class_dashboard"
-    const searchTerm = key.split('.').pop() || key;
+  // Extract the last part after the final dot for the search
+  // e.g., "user_dropdown.student_view_only_available_in_class_dashboard"
+  // → search for "student_view_only_available_in_class_dashboard"
+  const terms = sample.map((key) => key.split(".").pop() || key);
+  const counts = new Map<string, number>(terms.map((t) => [t, 0]));
 
+  // Search every .tsx/.jsx/.ts/.js file under the root (the scanner's own collector, whole root).
+  // collectFiles only reads directories and regular files: a symbolic link is neither, so none is followed.
+  const files = await collectFiles({ rootDir, include: ["."] });
+  for (const file of files) {
+    let text: string;
     try {
-      // Dynamic import to avoid issues in different environments
-      const { execSync } = await import('node:child_process');
-
-      // Use grep to search in rootDir
-      // Search in .tsx, .jsx, .ts, .js files
-      const result = execSync(
-        `grep -r --include="*.tsx" --include="*.jsx" --include="*.ts" --include="*.js" "${searchTerm}" "${rootDir}"`,
-        { encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 }
-      );
-
-      const lines = result.trim().split('\n').filter(Boolean);
-      results.push({ key, found: lines.length > 0, count: lines.length });
+      if (statSync(file).size > VERIFY_MAX_FILE_BYTES) continue;
+      text = readFileSync(file, "utf-8");
     } catch {
-      // Grep returns exit code 1 when no matches found
-      results.push({ key, found: false, count: 0 });
+      continue; // unreadable: same as a file grep could not read
+    }
+    for (const line of text.split("\n")) {
+      for (const term of counts.keys()) {
+        if (line.includes(term)) counts.set(term, (counts.get(term) ?? 0) + 1);
+      }
     }
   }
 
-  return results;
+  return sample.map((key, i) => {
+    const count = counts.get(terms[i]) ?? 0;
+    return { key, found: count > 0, count };
+  });
 }

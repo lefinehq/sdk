@@ -15,6 +15,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { program } from "../program";
 
 const REPO = resolve(import.meta.dir, "../..");
 const env = process.env;
@@ -51,7 +52,7 @@ function fatal(message: string): never {
 }
 
 function sh(command: string, args: string[], cwd: string, timeoutMs = 300_000): { status: number; out: string } {
-  const r = spawnSync(command, args, { cwd, env: childEnv, encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
+  const r = spawnSync(program(command), args, { cwd, env: childEnv, encoding: "utf8", timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024 });
   return { status: r.status ?? 1, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
@@ -86,7 +87,7 @@ function finish(code: number): never {
 /** Runs the publish and answers its approval with SMOKE_APPROVE_CMD (local), or waits for a person (prod). */
 function publish(extra: string[] = []): Promise<string> {
   return new Promise((done, fail) => {
-    const child = spawn("npx", ["lefine", "strings", "publish", "--yes", ...extra], { cwd: app, env: childEnv });
+    const child = spawn(program("npx"), ["lefine", "strings", "publish", "--yes", ...extra], { cwd: app, env: childEnv });
     let out = "";
     let approved = false;
     const onData = (chunk: Buffer) => {
@@ -95,7 +96,7 @@ function publish(extra: string[] = []): Promise<string> {
       if (id && !approved) {
         approved = true;
         if (env.SMOKE_APPROVE_CMD) {
-          const r = spawnSync("sh", ["-c", env.SMOKE_APPROVE_CMD], { env: { ...childEnv, LEFINE_APPROVAL_ID: id }, encoding: "utf8", timeout: 60_000 });
+          const r = spawnSync("/bin/sh", ["-c", env.SMOKE_APPROVE_CMD], { env: { ...childEnv, LEFINE_APPROVAL_ID: id }, encoding: "utf8", timeout: 60_000 });
           out += `\n[approve] ${(r.stdout ?? "").trim()} ${(r.stderr ?? "").trim()}`;
         } else {
           // The CLI opens no browser here (LEFINE_NO_BROWSER=1): the person opens the link.
@@ -207,7 +208,7 @@ async function runExample(name: string): Promise<void> {
     await step("next build, next start, GET /de", async () => {
       must(sh("npx", ["next", "build"], app, 900_000), "next build");
       const port = String(3100 + Math.floor(Math.random() * 800));
-      const server = spawn("npx", ["next", "start", "-p", port], { cwd: app, env: childEnv });
+      const server = spawn(program("npx"), ["next", "start", "-p", port], { cwd: app, env: childEnv });
       try {
         const deadline = Date.now() + 60_000;
         for (;;) {

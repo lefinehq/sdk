@@ -109,6 +109,60 @@ describe("lefine content push", () => {
     expect(logs.join("\n")).toContain("Pushed 2 types.");
   });
 
+  describe("with --approval, when the file changed since the wait", () => {
+    const YES = "apr_1";
+    const NEW = { slug: "authors", labels: { singular: "Author" }, fields: [{ type: "text", name: "name" }] };
+
+    it("the approved change goes first, then the new types", async () => {
+      api();
+      writeConfig([NEW, ...CONFIG]);
+      await contentPushCommand({ dir, yes: true, approval: YES }, quiet);
+      expect(writes().map((c) => [c.name, c.input.slug ?? c.input.collectionId, c.approval ?? null])).toEqual([
+        ["content.collections.update", "col_posts", YES],
+        ["content.collections.create", "authors", null],
+        ["content.collections.create", "footer", null],
+      ]);
+    });
+
+    it("an approval that does not fit: nothing is written", async () => {
+      api();
+      writeConfig([NEW, ...CONFIG]);
+      const answers = globalThis.fetch;
+      globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
+        String(input).endsWith("content.collections.update")
+          ? Response.json({ ok: false, error: { code: "APPROVAL_REFUSED", message: "There is no approval for this exact action and input." } }, { status: 409 })
+          : answers(input, init)) as typeof fetch;
+      await expect(contentPushCommand({ dir, yes: true, approval: YES }, quiet)).rejects.toThrow("exit:1");
+      expect(writes()).toEqual([]);
+      expect(logs.join("\n")).toContain("There is no approval");
+    });
+
+    it("no type changes any more, only new ones: the approval fits nothing, so nothing is written", async () => {
+      api();
+      writeConfig([NEW]);
+      await expect(contentPushCommand({ dir, yes: true, approval: YES }, quiet)).rejects.toThrow("exit:1");
+      expect(writes()).toEqual([]);
+      expect(logs.join("\n")).toContain("without --approval");
+    });
+
+    it("the changed type links to a type that is not there yet, at any depth: refused, and it says what to do", async () => {
+      const links = [
+        { type: "relationship", name: "author", relationTo: "authors" },
+        { type: "group", name: "meta", fields: [{ type: "relationship", name: "author", relationTo: "authors" }] },
+        { type: "join", name: "by", collection: "authors", on: "post" },
+      ];
+      for (const link of links) {
+        api();
+        logs.length = 0;
+        writeConfig([NEW, { ...CONFIG[0]!, fields: [...POSTS_FIELDS, link] }]);
+        await expect(contentPushCommand({ dir, yes: true, approval: YES }, quiet)).rejects.toThrow("exit:1");
+        expect(writes()).toEqual([]);
+        expect(logs.join("\n")).toContain("posts links to authors, which is not in Lefine yet");
+        expect(logs.join("\n")).toContain("without --approval");
+      }
+    });
+  });
+
   it("a type change the person declines stops the push with the reason", async () => {
     api("declined");
     writeConfig([CONFIG[0]]);

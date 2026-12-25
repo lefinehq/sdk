@@ -52,6 +52,8 @@ export interface ImportPreview {
   tally: { created: number; updated: number; skipped: number; dropped: number };
   dropped: Array<{ key: string; reason: string }>;
   newNamespace: boolean;
+  /** Texts in Lefine now that the file would write over, and how many a person wrote or approved. Absent from an older server. */
+  replaces?: { texts: number; byPeople: number };
   alreadyImported: { runId: string; at: string } | null;
   /** Empty `locales`: nothing would change. */
   changes: ChangeSet;
@@ -68,10 +70,23 @@ export interface Run {
   failure?: { step: string; reason: string; fixAction: string };
 }
 
+/** A target language that misses texts after a release. `keys` names the first few. */
+export interface IncompleteLanguage {
+  locale: string;
+  missing: number;
+  /** Source texts of the app that are ready to go live. */
+  of: number;
+  keys: string[];
+}
+
 /** Result of strings.import.apply and strings.releases.publish. */
 export interface RunOutput {
   run: Run;
   replayed: boolean;
+  /** Publish: the languages that miss texts. Absent when there are none, and from an older server. */
+  incomplete?: IncompleteLanguage[];
+  /** Publish: said instead of `incomplete` when the server could not look. */
+  notChecked?: string;
 }
 
 export interface CheckPage {
@@ -97,10 +112,22 @@ export interface ReleasePreview {
   keysChanged: number;
   keysRemoved: number;
   blocker: string | null;
+  /** The list a yes to this preview covers. Absent when a publish would change nothing, and from an older server. */
+  digest?: string;
+  /** The languages that miss texts once this release is out. Absent when there are none, and from an older server. */
+  incomplete?: IncompleteLanguage[];
 }
 
-/** Shared with the dashboard: the blocker when every language is already live. */
-export const NOTHING_TO_PUBLISH = "Nothing to publish: every language is already live.";
+/**
+ * How the server's blocker starts when everything that is ready is live ("Nothing to publish: every language is already
+ * live."): not an error. Only the start, so the server can say the rest in other words. "Nothing to publish: no
+ * translation is reviewed or approved yet." is an error: something is waiting for a person.
+ */
+export const NOTHING_TO_PUBLISH = "Nothing to publish: every";
+
+/** The preview has a release for which no file changes: a translation that is the same word as the source, or a live file to put back. */
+export const releasesWithoutChanges = (p: ReleasePreview): boolean =>
+  !p.blocker && Boolean(p.digest) && p.locales.every((l) => !(Number(l.added) + Number(l.edited) + Number(l.removed)));
 
 export interface DeliveryCheck {
   locale: string;

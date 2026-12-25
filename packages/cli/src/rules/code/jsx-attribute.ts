@@ -11,7 +11,7 @@ import type { Issue, RuleContext } from "../../analyzer/types.js";
 /**
  * Attributes to check for hardcoded strings
  */
-const CHECK_ATTRIBUTES = new Set([
+export const CHECK_ATTRIBUTES = new Set([
   "title",
   "alt",
   "placeholder",

@@ -159,6 +159,51 @@ describe("lefine strings push", () => {
     expect(ops(calls)).toEqual(["strings.import.preview"]);
   });
 
+  /** A source push whose changed texts wait for a person's yes (finding 36): `partial`, nothing dropped. */
+  const WAITS = "2 changed source texts wait for a person's yes: common.hello, common.bye. Answer at https://dash.lefine.ai/apps/app_web1";
+  const WAITING = (dropped = 0) =>
+    RUN("partial", {
+      steps: [
+        { name: "upload", status: "succeeded", detail: "1 file" },
+        { name: "Changed source texts", status: "waiting", detail: WAITS },
+      ],
+      tally: { created: 1, updated: 0, skipped: 0, dropped },
+    });
+  const applyByLocale = (run: (locale: string) => unknown) => ({
+    "strings.import.preview": () => PREVIEW,
+    "strings.import.apply": (input: { locale: string }) => run(input.locale),
+  });
+
+  it("--all: source texts that wait for a person are not a failure; the other languages are pushed and it exits 0", async () => {
+    writeFileSync(join(dir, "locales", "tr.json"), JSON.stringify({ common: { hello: "Merhaba" } }));
+    opsServer(applyByLocale((locale) => (locale === "en" ? WAITING() : RUN("succeeded"))));
+    await stringsPushCommand({ ...target(), all: true, yes: true });
+    expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => c.body.input.locale)).toEqual(["en", "tr"]);
+    const text = logs.join("\n");
+    expect(text).toContain(WAITS);
+    expect(text).not.toContain("did not finish cleanly");
+  });
+
+  it("--all --json names the waiting language: waiting: true with the step's text", async () => {
+    writeFileSync(join(dir, "locales", "tr.json"), JSON.stringify({ common: { hello: "Merhaba" } }));
+    opsServer(applyByLocale((locale) => (locale === "en" ? WAITING() : RUN("succeeded"))));
+    await stringsPushCommand({ ...target(), all: true, yes: true, json: true });
+    const result = JSON.parse(logs.at(-1)!);
+    expect(result).toMatchObject({ ok: true, applied: true });
+    expect(result.locales.map((l: { locale: string; waiting?: boolean; detail?: string }) => [l.locale, l.waiting ?? false, l.detail ?? null])).toEqual([
+      ["en", true, WAITS],
+      ["tr", false, null],
+    ]);
+  });
+
+  it("--all: a waiting run with a dropped key beside it is still a failure: it stops and exits 1", async () => {
+    writeFileSync(join(dir, "locales", "tr.json"), JSON.stringify({ common: { hello: "Merhaba" } }));
+    opsServer(applyByLocale((locale) => (locale === "en" ? WAITING(1) : RUN("succeeded"))));
+    await expect(stringsPushCommand({ ...target(), all: true, yes: true })).rejects.toThrow("exit:1");
+    expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => c.body.input.locale)).toEqual(["en"]);
+    expect(logs.join("\n")).toContain("did not finish cleanly");
+  });
+
   it("fails in CI without --yes, after showing the counts, and applies nothing", async () => {
     opsServer({ "strings.import.preview": () => PREVIEW, "strings.import.apply": () => ({}) });
     await expect(stringsPushCommand({ ...target() })).rejects.toThrow("exit:1");
@@ -212,32 +257,47 @@ describe("lefine strings push", () => {
     expect(calls.find((c) => c.name === "strings.import.preview")!.body.input).toMatchObject({ namespace: "strings", fileName: "strings.xml" });
   });
 
-  it("with several namespaces previews each again before its apply and uses the fresh digest", async () => {
+  it("with several namespaces shows and applies one at a time, each with the digest that was shown", async () => {
     writeFileSync(join(dir, "locales", "en.json"), JSON.stringify({ common: { hello: "Hello" }, aboutPage: { hello: "Hello" } }));
-    const FRESH = "b".repeat(64);
-    // The first apply moves the app's marker, so the second namespace's first digest is stale.
     opsServer({
-      "strings.import.preview": (_input, n) => ({ ...PREVIEW, digest: n <= 2 ? DIGEST : FRESH }),
-      "strings.import.apply": (input) => (input.digest === DIGEST || input.digest === FRESH ? RUN("succeeded") : { error: { code: "CONFLICT" } }),
+      "strings.import.preview": (_input, n) => ({ ...PREVIEW, digest: String(n).repeat(64) }),
+      "strings.import.apply": () => RUN("succeeded"),
     });
     await stringsPushCommand({ ...target(), yes: true });
-    expect(ops(calls)).toEqual(["strings.import.preview", "strings.import.preview", "strings.import.apply", "strings.import.preview", "strings.import.apply"]);
+    expect(ops(calls)).toEqual(["strings.import.preview", "strings.import.apply", "strings.import.preview", "strings.import.apply"]);
     const applies = calls.filter((c) => c.name === "strings.import.apply");
     expect(applies.map((c) => [c.body.input.namespace, c.body.input.digest])).toEqual([
-      ["common", DIGEST],
-      ["aboutPage", FRESH],
+      ["common", "1".repeat(64)],
+      ["aboutPage", "2".repeat(64)],
     ]);
   });
 
-  it("stops before a namespace whose changes differ from what was shown", async () => {
+  it("asks for each namespace, and a no stops there and says what went in", async () => {
+    writeFileSync(join(dir, "locales", "en.json"), JSON.stringify({ common: { hello: "Hello" }, aboutPage: { hello: "Hello" }, nav: { hello: "Hello" } }));
+    (process.stdin as { isTTY?: boolean }).isTTY = true;
+    const stdoutTty = process.stdout.isTTY;
+    (process.stdout as { isTTY?: boolean }).isTTY = true;
+    try {
+      opsServer({ "strings.import.preview": () => PREVIEW, "strings.import.apply": () => RUN("succeeded") });
+      const asked: string[] = [];
+      await stringsPushCommand({ ...target() }, async ({ message }) => asked.push(message) === 1);
+      expect(asked).toEqual(["Apply these changes to common (1 of 3)?", "Apply these changes to aboutPage (2 of 3)?"]);
+      expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => c.body.input.namespace)).toEqual(["common"]);
+      expect(logs.join("\n")).toContain("Cancelled. Pushed before it: common.");
+    } finally {
+      (process.stdout as { isTTY?: boolean }).isTTY = stdoutTty;
+    }
+  });
+
+  it("a run that failed stops the namespaces after it; one that waits for a person does not", async () => {
     writeFileSync(join(dir, "locales", "en.json"), JSON.stringify({ common: { hello: "Hello" }, aboutPage: { hello: "Hello" } }));
-    opsServer({
-      "strings.import.preview": (_input, n) => (n <= 2 ? PREVIEW : { ...PREVIEW, tally: { created: 0, updated: 1, skipped: 0, dropped: 0 } }),
-      "strings.import.apply": () => RUN("succeeded"),
-    });
-    await expect(stringsPushCommand({ ...target(), yes: true })).rejects.toThrow("exit:1");
-    expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => c.body.input.namespace)).toEqual(["common"]);
-    expect(logs.join("\n")).toContain("aboutPage");
+    for (const [status, sent] of [["failed", 1], ["partial", 2]] as const) {
+      calls.length = 0;
+      opsServer({ "strings.import.preview": () => PREVIEW, "strings.import.apply": () => RUN(status) });
+      await expect(stringsPushCommand({ ...target(), yes: true })).rejects.toThrow("exit:1");
+      expect(calls.filter((c) => c.name === "strings.import.apply")).toHaveLength(sent);
+    }
+    expect(logs.join("\n")).toContain("Not tried: aboutPage.");
   });
 
   it("sends the canonical tag (zh-Hans) and reads the lower-case file (zh-hans.json)", async () => {
@@ -413,11 +473,80 @@ describe("lefine strings publish", () => {
     expect(publishes.every((c) => c.body.confirm === undefined)).toBe(true);
     expect(publishes[0]!.body.approval).toBeUndefined();
     expect(publishes[1]!.body.approval).toBe("apr_1");
-    // The same call both times: one request id, so the approval (bound to the exact input) holds.
-    expect(publishes[1]!.body.input).toEqual(publishes[0]!.body.input);
-    expect(publishes[0]!.body.input.appId).toBe("app_web1");
+    // Nothing random in the input: an approval is bound to it, and a later run must be able to send the same one.
+    expect(publishes.map((c) => c.body.input)).toEqual([{ appId: "app_web1" }, { appId: "app_web1" }]);
     expect(calls.filter((c) => c.name === "approval:apr_1")).toHaveLength(3);
     expect(logs.join("\n")).toContain("Verified on the CDN");
+  });
+
+  const gap = { locale: "tr", missing: 1, of: 47, keys: ["cart.giftWrap"] };
+  const jsonLine = () => JSON.parse(logs.find((l) => l.startsWith("{"))!);
+
+  it("names the languages that are not live yet, in words and in --json; exit 0", async () => {
+    const incomplete = [{ locale: "de", missing: 47, of: 47, keys: ["a.b"] }, { ...gap, missing: 7, keys: ["cart.giftWrap", "cart.note"] }, { ...gap, locale: "fr" }];
+    opsServer({ "strings.releases.preview": () => preview, "strings.releases.publish": () => ({ ...RUN("succeeded"), incomplete }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    const text = logs.join("\n");
+    expect(text).toContain("Not live yet:");
+    expect(text).toContain("de misses all 47 texts");
+    expect(text).toContain("tr misses 7 texts of 47: cart.giftWrap, cart.note and 5 more");
+    expect(text).toContain("fr misses 1 text of 47: cart.giftWrap");
+
+    logs.length = 0;
+    approvalAnswers = ["approved"];
+    await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
+    expect(jsonLine()).toMatchObject({ published: true, verified: true, incomplete });
+  });
+
+  it("says when the server could not check it", async () => {
+    opsServer({ "strings.releases.preview": () => preview, "strings.releases.publish": () => ({ ...RUN("succeeded"), notChecked: "Could not be checked." }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).toContain("Could not be checked.");
+    logs.length = 0;
+    approvalAnswers = ["approved"];
+    await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
+    expect(jsonLine().notChecked).toBe("Could not be checked.");
+  });
+
+  it("an older server sends neither field: nothing new is printed", async () => {
+    opsServer({ "strings.releases.preview": () => preview, "strings.releases.publish": () => RUN("succeeded") });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).not.toContain("Not live yet");
+    logs.length = 0;
+    approvalAnswers = ["approved"];
+    await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
+    expect(jsonLine()).not.toHaveProperty("incomplete");
+    expect(jsonLine()).not.toHaveProperty("notChecked");
+  });
+
+  it("a key and a language with an ESC character are printed without it", async () => {
+    const ESC2 = String.fromCharCode(27);
+    opsServer({ "strings.releases.preview": () => preview, "strings.releases.publish": () => ({ ...RUN("succeeded"), incomplete: [{ ...gap, locale: `tr${ESC2}[2J`, keys: [`cart${ESC2}[2J.gift`] }], notChecked: `x${ESC2}[2J` }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).not.toContain(`${ESC2}[2J`);
+    expect(logs.join("\n")).toContain("cart\\x1b[2J.gift");
+  });
+
+  it("nothing to publish: still names what misses, and does not say every language is live (exit 0)", async () => {
+    const same = { ...preview, locales: preview.locales.map((l) => ({ ...l, added: 0, edited: 0 })), blocker: "Nothing to publish: every language is already live.", incomplete: [gap] };
+    opsServer({ "strings.releases.preview": () => same });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).toContain("tr misses 1 text of 47: cart.giftWrap");
+    expect(logs.join("\n")).not.toContain("every language is already live");
+    logs.length = 0;
+    await stringsPublishCommand({ ...target(), yes: true, json: true }, quick);
+    expect(jsonLine()).toMatchObject({ published: false, reason: "nothing to publish", incomplete: [gap] });
+  });
+
+  it("no plan: prints the server's own message, not a broken server (exit 1)", async () => {
+    const message = "This workspace has no plan yet. Start the trial in Lefine to continue.";
+    opsServer({ "strings.releases.preview": () => ({ error: { code: "PAYMENT_REQUIRED", message } }) });
+    await expect(stringsPublishCommand({ ...target(), yes: true }, quick)).rejects.toThrow("exit:1");
+    expect(logs.join("\n")).toContain(message);
+    expect(logs.join("\n")).not.toMatch(/internal error|support/);
+    logs.length = 0;
+    await expect(stringsPublishCommand({ ...target(), yes: true, json: true }, quick)).rejects.toThrow("exit:1");
+    expect(JSON.parse(logs[0]!)).toEqual({ ok: false, code: "PAYMENT_REQUIRED", error: message });
   });
 
   it("a hostile approval link is printed without escape sequences", async () => {
@@ -525,6 +654,39 @@ describe("lefine strings publish", () => {
     expect(ops(calls)).toEqual(["strings.releases.preview"]);
   });
 
+  it("nothing to publish in other words is still not an error; nothing approved yet is one", async () => {
+    const same = { ...preview, locales: preview.locales.map((l) => ({ ...l, added: 0, edited: 0 })) };
+    opsServer({ "strings.releases.preview": () => ({ ...same, blocker: "Nothing to publish: every text that is ready is already live." }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(logs.join("\n")).toContain("Nothing to publish");
+    logs.length = 0;
+    opsServer({ "strings.releases.preview": () => ({ ...same, blocker: "Nothing to publish: no translation is reviewed or approved yet." }) });
+    await expect(stringsPublishCommand({ ...target(), yes: true }, quick)).rejects.toThrow("exit:1");
+    expect(logs.join("\n")).toContain("no translation is reviewed or approved yet");
+    expect(ops(calls)).toEqual(["strings.releases.preview", "strings.releases.preview"]);
+  });
+
+  it("publishes a release that changes no file: the server has no blocker and a list to say yes to", async () => {
+    // A translation that is the same word as the source text that stood in for it, or a live file to put back.
+    const same = { ...preview, locales: preview.locales.map((l) => ({ ...l, added: 0, edited: 0 })), blocker: null };
+    opsServer({
+      "strings.releases.preview": () => ({ ...same, digest: "d".repeat(64) }),
+      "strings.releases.publish": () => RUN("succeeded"),
+    });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    // The stand-in asks first: the second publish is the same call with the person's yes.
+    expect(ops(calls)).toEqual(["strings.releases.preview", "strings.releases.publish", "approval:apr_1", "strings.releases.publish"]);
+    expect(logs.join("\n")).toContain("No file changes");
+    expect(logs.join("\n")).toContain("Published.");
+  });
+
+  it("no blocker, no changed file and nothing to say yes to: nothing is sent (exit 0)", async () => {
+    // The server leaves the digest out when a publish would change nothing; an older server never sends one.
+    opsServer({ "strings.releases.preview": () => ({ ...preview, locales: preview.locales.map((l) => ({ ...l, added: 0, edited: 0 })), blocker: null }) });
+    await stringsPublishCommand({ ...target(), yes: true }, quick);
+    expect(ops(calls)).toEqual(["strings.releases.preview"]);
+  });
+
   it("stops with the reason when publishing is blocked", async () => {
     opsServer({ "strings.releases.preview": () => ({ ...preview, blocker: "CDN is off for this app" }) });
     await expect(stringsPublishCommand({ ...target(), yes: true }, quick)).rejects.toThrow("exit:1");
@@ -543,6 +705,18 @@ describe("lefine strings status", () => {
     });
     await stringsStatusCommand({ ...target(), json: true });
     expect(JSON.parse(logs[0]!)).toMatchObject({ ok: true, app: "web", pending: 3, liveVersion: "v4" });
+  });
+
+  it("names the languages that miss texts; an older server that does not say prints nothing", async () => {
+    const base = { appId: "app_web1", cdnEnabled: true, liveVersion: "v4", keysAdded: 0, keysChanged: 0, keysRemoved: 0, blocker: null, locales: [] };
+    const checks = { "strings.delivery.checks": () => ({ version: "v4", checks: [] }) };
+    opsServer({ ...checks, "strings.releases.preview": () => ({ ...base, incomplete: [{ locale: "tr", missing: 1, of: 47, keys: ["cart.giftWrap"] }] }) });
+    await stringsStatusCommand({ ...target() });
+    expect(logs.join("\n")).toContain("tr misses 1 text of 47: cart.giftWrap");
+    logs.length = 0;
+    opsServer({ ...checks, "strings.releases.preview": () => base });
+    await stringsStatusCommand({ ...target() });
+    expect(logs.join("\n")).not.toContain("Not live yet");
   });
 });
 

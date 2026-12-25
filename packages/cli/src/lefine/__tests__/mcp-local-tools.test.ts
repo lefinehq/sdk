@@ -271,6 +271,42 @@ describe("lefine_import_locale_files", () => {
     expect(r!.isError).toBe(true);
     expect(calls.some((x) => x.name === "strings.import.apply")).toBe(false);
   });
+  describe("texts that are in Lefine already", () => {
+    const item = (key: string, before: string | null) => ({ namespace: "nav", key, kind: before === null ? "added" : "edited", before, after: "neu", author: null });
+    const replacing = (locale: string, extra: object = {}) => ({ ...preview(1, 2), changes: { locales: [{ locale, added: 1, edited: 2, removed: 0, items: [item("save", "Sichern"), item("back", "Zurück"), item("new", null)], truncated: false }] }, ...extra });
+    const call = (c: LocalCtx, args: object) => callLocal("lefine_import_locale_files", { path: "de.json", app: "web", ...args }, c, DEFAULT_OPTIONS);
+    beforeEach(() => writeFileSync(join(dir, "de.json"), JSON.stringify({ nav: { save: "neu", back: "neu", new: "neu" } })));
+
+    test("the dry run warns first: how many, how many by a person, which, and to ask", async () => {
+      const c = mkctx(stubOps({ "strings.import.preview": () => replacing("de", { replaces: { texts: 2, byPeople: 1 } }) }));
+      const dry = (await call(c, {}))!;
+      const text = dry.content[0]!.text!;
+      expect(text).toStartWith("WARNING: this import replaces 2 texts that are in Lefine now, 1 of them written or approved by a person: nav.save, nav.back.");
+      expect(text).toContain("wait for a yes");
+      expect(dry.structuredContent).toMatchObject({ replaces: { texts: 2, byPeople: 1 } });
+    });
+    test("without the plan id of a dry run nothing is replaced; with it the import goes on and says what it replaced", async () => {
+      const c = mkctx(stubOps({ "strings.import.preview": () => replacing("de"), "strings.import.apply": () => run() }));
+      const blind = (await call(c, { dryRun: false }))!;
+      expect(blind.isError).toBe(true);
+      expect(blind.content[0]!.text).toContain("Nothing was written");
+      expect(blind.content[0]!.text).toContain("confirmPlan");
+      expect(calls.some((x) => x.name === "strings.import.apply")).toBe(false);
+      const plan = (await call(c, {}))!.structuredContent!.plan;
+      const done = (await call(c, { dryRun: false, confirmPlan: plan }))!;
+      expect(done.isError).toBeUndefined();
+      expect(done.content[0]!.text).toContain("It replaced 2 texts");
+    });
+    test("no warning when nothing is replaced; the source language gets a note: those can wait for a person", async () => {
+      const none = mkctx(stubOps({ "strings.import.preview": () => replacing("de", { replaces: { texts: 0, byPeople: 0 } }), "strings.import.apply": () => run() }));
+      expect((await call(none, {}))!.content[0]!.text).not.toContain("WARNING");
+      expect((await call(none, { dryRun: false }))!.isError).toBeUndefined();
+      const source = mkctx(stubOps({ "strings.import.preview": () => replacing("en") }));
+      const note = (await call(source, { locale: "en" }))!.content[0]!.text;
+      expect(note).not.toContain("WARNING");
+      expect(note).toContain("2 source texts differ from the ones in Lefine");
+    });
+  });
   test("a run that does not finish cleanly stops the rest and says so", async () => {
     writeFileSync(join(dir, "en.json"), JSON.stringify({ a: { x: "1" }, b: { y: "2" } }));
     const ops = stubOps({ "strings.import.preview": () => preview(), "strings.import.apply": () => run("failed") });

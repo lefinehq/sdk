@@ -115,6 +115,20 @@ describe("lefine login (device flow)", () => {
     expect(JSON.parse(logs.at(-1)!)).toMatchObject({ ok: false });
   });
 
+  it("--json: the address and the code go to stderr, stdout is one JSON object, and neither has the token", async () => {
+    deviceServer([{ status: 200, body: { access_token: TOKEN, token_type: "bearer", workspace: WORKSPACE, scopes: ["strings:read"] } }]);
+    const stdout: string[] = [];
+    const stderr: string[] = [];
+    console.log = (...a: unknown[]) => void stdout.push(a.join(" "));
+    console.error = (...a: unknown[]) => void stderr.push(a.join(" "));
+    await loginCommand({ apiUrl: "http://api.test", json: true }, { sleep: async () => {}, openBrowser: () => {}, now: () => 0 });
+    expect(stderr.join("\n")).toContain("ABCD-EFGH");
+    expect(stderr.join("\n")).toContain("https://dash.example/device");
+    expect(stdout).toHaveLength(1);
+    expect(JSON.parse(stdout[0]!)).toMatchObject({ ok: true, workspace: { slug: "acme" } });
+    expect([...stdout, ...stderr].join("\n")).not.toContain(TOKEN);
+  });
+
   it("--token verifies the key against /v1/me before saving", async () => {
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe("http://api.test/v1/me");

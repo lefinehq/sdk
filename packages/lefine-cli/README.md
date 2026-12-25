@@ -40,7 +40,7 @@ lefine init
 Signs you in if needed, asks which app this folder is, installs `lefine`, and writes `lefine.ts` plus a first translated page. It works for Next.js and TanStack Start. After this, every command below finds the app from `lefine.ts`, so you do not pass `-p`.
 
 - `--app <id|slug>` picks the app without the question (CI).
-- `--create <name>` makes a new Strings app first (`--source-locale`, default `en`; `--languages de,pt-BR`) and writes `lefine.ts` for it. Creating counts against the plan, so a person approves it in Lefine; the CLI prints the link and waits. It never replaces an existing `lefine.ts`, and it makes a Strings app only: a Content project is made in Lefine or with the server's `content.projects.create`.
+- `--create <name>` makes a new Strings app first (`--source-locale`, default `en`; `--languages de,pt-BR`) and writes `lefine.ts` for it. If asking is on in Lefine, a person approves the new app there; the CLI prints the link and waits. When the workspace already has an app with that name it stops and names it; `--new` makes a second one anyway. It never replaces an existing `lefine.ts`, and it makes a Strings app only: a Content project is made in Lefine or with the server's `content.projects.create`.
 - `-d <path>` is the app's folder, `-o <path>` is where `lefine.ts` goes.
 - `--force` replaces an existing `lefine.ts` (never your pages). `--no-install` leaves `package.json` alone.
 
@@ -61,7 +61,7 @@ Without `-p`, the app comes from `lefine.ts` in the current folder, then from `i
 ```sh
 lefine doctor
 ```
-One report and a score from 0 to 100: hard-coded text in your code, texts that break, missing keys and unused keys. `--threshold <score>` fails under that score (default 70). `--verbose` shows every finding.
+One report and a score from 0 to 100: hard-coded text in your code, texts that break, missing keys, unused keys and languages that miss texts. "Look at these too" lists texts that are only likely ones (in a condition, page metadata, a form error); they take no points off. `--threshold <score>` fails under that score (default 70). With `--threshold 100` a missing translation fails it. `--verbose` shows every finding.
 
 ## Strings
 
@@ -80,7 +80,7 @@ Downloads the published translations to JSON files. Each file is checked against
 ```sh
 lefine strings push
 ```
-Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace": { "key": "text" } }`), shows what would change, and asks before it applies. The file can also be YAML, XLIFF, Android XML or `.properties` (`--namespace` names it). `--file <path>` and `--locale <code>` pick another file or language. `--all [folder]` pushes every language file, source first. Add `--yes` to apply without asking.
+Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace": { "key": "text" } }`), shows what would change, and asks before it applies. The file can also be YAML, XLIFF, Android XML or `.properties` (`--namespace` names it). `--file <path>` and `--locale <code>` pick another file or language. `--all [folder]` pushes every language file, source first. Each namespace is shown, asked and applied on its own; when something in the app changes in between, the push stops and says what went in. Add `--yes` to apply without asking. `--yes` does not replace a translation that is in Lefine: the push stops before it writes anything and exits 1. Then choose: `--no-overwrite` keeps every text Lefine has (only new keys and empty texts are filled, and it says which ones it kept), `--overwrite` lets your file win. A changed source text goes on with `--yes`. It can wait for a person's yes in Lefine: the push prints how many and the link, goes on with the other languages and exits 0 (`--json` says `waiting: true` with the same text). A dropped key still exits 1. What a push replaces is said first (with `--json`: on stderr, and as `replaces` in the result).
 
 ```sh
 lefine strings check
@@ -96,7 +96,7 @@ lefine strings missing
 ```sh
 lefine strings publish
 ```
-A person approves the publish in Lefine (the CLI opens the page and waits). Then it publishes and waits until every locale is read back from the CDN. `--yes` only skips the question in the terminal.
+Publishes and waits until every locale is read back from the CDN. It goes live at once, unless you turned asking on in Lefine (Settings › API keys): then the CLI opens the approval page and waits for a yes. `--yes` only skips the question in the terminal. Before it waits, it prints the command for later: the same one with `--approval <id>`. Run that if the wait was stopped; it publishes once. After a publish it names the languages that still miss texts ("Not live yet"); that does not change the exit code.
 
 ```sh
 lefine strings keys list
@@ -113,7 +113,7 @@ Recent syncs, imports and publishes, or one run with its steps. `--kind` and `--
 ```sh
 lefine strings languages add de
 ```
-Adds a language to the app. A person approves it in Lefine.
+Adds a language to the app. If asking is on in Lefine, a person approves it there first.
 
 ```sh
 lefine strings languages remove de
@@ -135,7 +135,7 @@ Writes the published texts to `lefine-snapshot.json` for `createLefine({ snapsho
 ```sh
 lefine import ./export --from crowdin
 ```
-Moves in from Crowdin, Lokalise, Phrase, Transifex or POEditor: their export (a file or folder of JSON, XLIFF or PO) with keys, translations and review state. `--from` is required. `--locale` sets the language of a file that does not say it, `--include-fuzzy` brings in fuzzy PO entries as reviewed, `--namespace` is for keys with no dot (default `common`), `--state reviewed|approved` is for formats with no review state. Add `--yes` to apply without asking.
+Moves in from Crowdin, Lokalise, Phrase, Transifex or POEditor: their export (a file or folder of JSON, XLIFF or PO) with keys, translations and review state. `--from` is required. `--locale` sets the language of a file that does not say it, `--include-fuzzy` brings in fuzzy PO entries as reviewed, `--namespace` is for keys with no dot (default `common`), `--state reviewed|approved` is for formats with no review state. Add `--yes` to apply without asking. As with `strings push`, `--yes` stops at a translation it would replace: `--no-overwrite` keeps every text Lefine already has, `--overwrite` replaces them.
 
 ```sh
 lefine migrate ./src
@@ -157,12 +157,12 @@ lefine content page <id>
 ```sh
 lefine content publish <id>
 ```
-Publishes a page's latest version. A person approves it in Lefine and the CLI waits. `--locales de,fr` limits the languages.
+Publishes a page's latest version. It goes live at once, unless you turned asking on in Lefine (Settings › API keys). `--locales de,fr` limits the languages.
 
 ```sh
 lefine content push
 ```
-Makes Lefine's content types match your `lefine.config.ts`. It shows the diff first and never deletes. A type change is approved in Lefine. `--dry-run` shows the diff and stops, `-c <path>` picks another config.
+Makes Lefine's content types match your `lefine.config.ts`. It shows the diff first and never deletes. If asking is on in Lefine, a person approves a type change there. `--dry-run` shows the diff and stops, `-c <path>` picks another config.
 
 ```sh
 lefine content types
@@ -225,13 +225,15 @@ The local MCP server itself (stdio). An AI app starts it; run by hand in a termi
 Do not run `lefine login` in CI. Create an access key in Settings, API keys, store it as a secret, and pass it as `LEFINE_TOKEN`. Anything that changes data needs `--yes` there, because nobody can answer a question.
 
 ```yaml
-- run: npx @lefine/cli strings push --yes
+- run: npx @lefine/cli strings push --yes --locale en # your app's source language
   env:
     LEFINE_TOKEN: ${{ secrets.LEFINE_TOKEN }}
 - run: npx @lefine/cli strings publish --yes
   env:
     LEFINE_TOKEN: ${{ secrets.LEFINE_TOKEN }}
 ```
+
+If CI also pushes translations (`--all`, or `--locale de`) and your files should win over what people write in Lefine, add `--overwrite`. Without it the job fails when a translation would be replaced, and says so.
 
 `LEFINE_TOKEN` wins over a saved key. Give the key only the access the job needs: read to check and pull, write to push, publish to publish.
 

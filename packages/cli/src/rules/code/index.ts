@@ -7,3 +7,4 @@ export { checkJsxAttribute } from "./jsx-attribute.js";
 export { checkTernaryLocale } from "./ternary-locale.js";
 export { checkToastMessage } from "./toast-message.js";
 export { checkStringVariable } from "./string-variable.js";
+export { checkLikelyText, errorObjectNames, isTextNode } from "./likely-text.js";

@@ -16,11 +16,11 @@
  * with a `next` command, and never waits for a question.
  */
 
-import { exec, execFile, spawn } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { bold, dim, green, red, yellow } from "../utils/colors.js";
+import { makeRunner, resolveExecutable, runInherit, type ExecDeps, type Runner } from "../utils/safe-exec.js";
 import { loginCommand } from "./auth-commands.js";
 import { profileExists, resolveApiUrl } from "./credentials.js";
 import {
@@ -82,23 +82,11 @@ export function serverEntry(local: boolean, apiUrl?: string, readonly = false): 
   return { type: "http", url: remoteUrl(apiUrl, readonly) };
 }
 
-function onPath(name: string, e: SetupEnv): boolean {
-  const exts = e.platform === "win32" ? (e.env.PATHEXT || ".EXE;.CMD;.BAT").split(";") : [""];
-  for (const dir of (e.env.PATH || e.env.Path || "").split(delimiter)) {
-    if (!dir) continue;
-    for (const ext of exts) {
-      const file = join(dir, name + ext);
-      try {
-        if (!statSync(file).isFile()) continue;
-        accessSync(file, constants.X_OK);
-        return true;
-      } catch {
-        /* next */
-      }
-    }
-  }
-  return false;
-}
+/** How safe-exec sees the machine for this setup run: the PATH, folder and home it was given (a test gives its own, so it never reaches a real program). */
+const execDeps = (e: SetupEnv): ExecDeps => ({ platform: e.platform, env: e.env, cwd: e.cwd ?? process.cwd(), home: e.home });
+
+/** Whether `name` is a program in a trusted PATH folder: PATH only, never the current folder, node_modules/.bin or a relative entry. */
+const onPath = (name: string, e: SetupEnv): boolean => resolveExecutable(name, execDeps(e)) !== undefined;
 
 /** Apps that look installed: the `claude` binary, or the config folder add-mcp knows. */
 export async function detectClients(e: SetupEnv, ops: ClientOps = addMcpOps): Promise<ClientId[]> {
@@ -110,30 +98,10 @@ export async function detectClients(e: SetupEnv, ops: ClientOps = addMcpOps): Pr
 
 // ---------------------------------------------------------------------------------------------- running claude
 
-export interface RunResult {
-  code: number;
-  output: string;
-}
-export type Runner = (cmd: string, args: string[]) => Promise<RunResult>;
+export type { RunResult, Runner } from "../utils/safe-exec.js";
 
-const winQuote = (a: string): string => {
-  if (/[%\r\n]/.test(a)) throw new Error(`argument not allowed on Windows: ${a}`); // cmd.exe expands %VAR% even inside quotes
-  return /[\s"&|<>^]/.test(a) ? `"${a.replace(/"/g, '\\"')}"` : a;
-};
-
-/**
- * Runs a command. On Windows `claude` is usually `claude.cmd`, and Node (>= 18.20.2) refuses to start a .cmd
- * file without a shell (EINVAL), so there it goes through the shell with quoted arguments.
- */
-export const realRunner: Runner = (cmd, args) =>
-  new Promise((resolve) => {
-    const done = (err: (Error & { code?: unknown }) | null, stdout: string, stderr: string) => {
-      const code = err ? (typeof err.code === "number" ? err.code : 1) : 0;
-      resolve({ code, output: `${stdout}\n${stderr}${err && !stderr ? `\n${err.message}` : ""}`.trim() });
-    };
-    if (process.platform === "win32") exec([cmd, ...args.map(winQuote)].join(" "), { timeout: 60_000 }, done);
-    else execFile(cmd, args, { timeout: 60_000 }, done);
-  });
+// Programs setup runs (claude, codex) are started by safe-exec: PATH-only lookup, no shell, never the current folder,
+// a cleaned environment. See utils/safe-exec.ts for what that means for a Windows `.cmd` shim.
 
 export const BLOCKED_HELP = [
   "Claude Code refused: Lefine is blocked by a policy.",
@@ -381,13 +349,17 @@ export const SIGN_IN_COMMAND: Partial<Record<ClientId, { cmd: string; args: stri
   codex: { cmd: "codex", args: ["mcp", "login", MCP_NAME] },
 };
 
-/** Runs a sign-in command in this terminal (it opens a browser and waits), so the person sees its own output. */
-export const realSignIn = (cmd: string, args: string[]): Promise<number> =>
-  new Promise((resolve) => {
-    const child = spawn(cmd, args, { stdio: "inherit", shell: process.platform === "win32" });
-    child.on("error", () => resolve(1));
-    child.on("close", (code) => resolve(code ?? 1));
-  });
+/**
+ * Runs a sign-in command in this terminal (it opens a browser and waits), so the person sees its own output.
+ * Started in the home folder (it needs no project) and found in PATH only. 127: it was not found or not startable.
+ */
+export const signInRunner =
+  (e: SetupEnv, extra: Partial<ExecDeps> = {}) =>
+  (cmd: string, args: string[]): Promise<number> =>
+    runInherit(cmd, args, { ...execDeps(e), ...extra, spawnCwd: e.home });
+
+/** The runner for `claude mcp ...`: it starts in the project folder, because Claude Code's local and project scopes belong to it. */
+export const setupRunner = (e: SetupEnv, extra: Partial<ExecDeps> = {}): Runner => makeRunner({ ...execDeps(e), ...extra, spawnCwd: e.cwd ?? process.cwd() });
 
 /** What to click after the file is written: the sign-in step each app needs once. */
 export function nextClick(client: ClientId): string {
@@ -563,7 +535,7 @@ export async function setupCommand(options: SetupOptions, deps: SetupDeps = {}):
   const e = deps.env ?? realEnv();
   const cwd = e.cwd ?? process.cwd();
   const ops = deps.ops ?? addMcpOps;
-  const run = deps.run ?? realRunner;
+  const run: Runner = deps.run ?? setupRunner(e);
   const out = deps.log ?? ((l: string) => console.log(l));
   const tty = deps.tty ?? (process.stdin.isTTY === true && process.stdout.isTTY === true);
   const json = options.json === true || !tty;
@@ -879,7 +851,8 @@ export async function setupCommand(options: SetupOptions, deps: SetupDeps = {}):
       if (!command || json || options.yes || !(deps.tty ?? process.stdin.isTTY)) continue;
       const yes = await ui.confirm(`Sign in to ${LABEL[client]} now?`, true);
       if (!yes) continue;
-      await (deps.signIn ?? realSignIn)(command.cmd, command.args);
+      const code = await (deps.signIn ?? signInRunner(e))(command.cmd, command.args);
+      if (code === 127) out(dim(`  ${command.cmd} was not found in PATH, or it is an install this CLI cannot start safely. Run it yourself: ${command.cmd} ${command.args.join(" ")}`));
       if ((await signInState(client)) === "signed-in") {
         pending.splice(pending.indexOf(client), 1);
         signedIn.push(client);

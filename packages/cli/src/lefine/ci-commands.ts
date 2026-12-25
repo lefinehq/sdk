@@ -4,13 +4,15 @@
  * the CLI opens the page and waits, as for a publish.
  */
 
-import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { capture, type ExecDeps } from "../utils/safe-exec.js";
 import { bold, cyan, dim, green } from "../utils/colors.js";
 import { fail, out } from "./auth-commands.js";
 import { callWithApproval } from "./client.js";
+import { rerunWith } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
-import { type Approvals, pendingHint, waitFor } from "./strings-manage.js";
-import { openSession, resolveTarget, type StringsOptions } from "./strings-commands.js";
+import { type Approvals, sameApp, waitFor } from "./strings-manage.js";
+import { canonicalLocale, openSession, resolveTarget, type StringsOptions } from "./strings-commands.js";
 
 interface Trust {
   id: string;
@@ -28,15 +30,15 @@ const REPO = /^[A-Za-z0-9-]{1,39}\/[A-Za-z0-9._-]{1,100}$/;
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
-/** `gh api repos/OWNER/NAME --jq .id`, when gh is installed and signed in (it also reads private repositories). */
-const ghRepoId = (repository: string): Promise<string | null> =>
-  new Promise((done) => {
-    try {
-      execFile("gh", ["api", `repos/${repository}`, "--jq", ".id"], { timeout: 15_000 }, (err, stdout) => done(err ? null : stdout.trim() || null));
-    } catch {
-      done(null);
-    }
-  });
+/**
+ * `gh api repos/OWNER/NAME --jq .id`, when gh is installed and signed in (it also reads private repositories).
+ * gh is found in PATH only (never the current folder) and started without a shell; when it is not there nothing is
+ * started and the answer is null, so the caller asks GitHub's API instead.
+ */
+export async function ghRepoId(repository: string, deps: ExecDeps = {}): Promise<string | null> {
+  const r = await capture("gh", ["api", `repos/${repository}`, "--jq", ".id"], { timeoutMs: 15_000, spawnCwd: deps.home ?? homedir(), ...deps });
+  return r.refused || r.code !== 0 ? null : r.stdout.trim() || null;
+}
 
 /**
  * GitHub's numeric id for a repository: --repository-id, else `gh`, else GitHub's API (GITHUB_TOKEN or GH_TOKEN for a
@@ -51,7 +53,7 @@ export async function repositoryIdOf(
     if (!/^\d{1,20}$/.test(given)) throw new Error("--repository-id is GitHub's numeric id (gh api repos/OWNER/NAME --jq .id).");
     return given;
   }
-  const fromGh = await (deps.gh ?? ghRepoId)(repository);
+  const fromGh = await (deps.gh ?? ((r) => ghRepoId(r)))(repository);
   if (fromGh && /^\d{1,20}$/.test(fromGh)) return fromGh;
   const env = deps.env ?? process.env;
   const token = env.GITHUB_TOKEN || env.GH_TOKEN;
@@ -67,15 +69,18 @@ export async function repositoryIdOf(
   throw new Error(`Could not find ${s(repository)} on GitHub. For a private repository, sign in with \`gh auth login\` or pass --repository-id (gh api repos/${s(repository)} --jq .id).`);
 }
 
-/** The workflow lines a person copies after adding a trust. */
-export function workflowSnippet(appId: string): string {
+/**
+ * The workflow lines a person copies after adding a trust. `--locale` says that the file is in the app's source language:
+ * without it the push takes the language from an i18n config in the repository, and an old one can name another.
+ */
+export function workflowSnippet(appId: string, sourceLocale: string): string {
   return [
     "permissions:",
     "  id-token: write   # lets the job ask GitHub for its OIDC token",
     "  contents: read",
     "steps:",
     "  - uses: actions/checkout@v4",
-    `  - run: npx lefine strings push --yes --project ${appId}`,
+    `  - run: npx lefine strings push --yes --project ${appId} --locale ${sourceLocale}`,
     "    # no LEFINE_TOKEN: the CLI signs in with the run's GitHub token",
   ].join("\n");
 }
@@ -99,17 +104,14 @@ export async function ciTrustAddCommand(repository: string, options: TrustAddOpt
     const level = options.level ?? "write";
     if (!["read", "write", "publish"].includes(level)) throw new Error("--level takes read, write or publish.");
     const ref = options.ref === undefined ? undefined : options.ref.startsWith("refs/") ? options.ref : `refs/heads/${options.ref}`;
-    const { ops, appId } = await openSession(options, await resolveTarget(options));
+    const { ops, appId, app } = await openSession(options, await resolveTarget(options));
     const repositoryId = await repositoryIdOf(repository, options.repositoryId, deps);
     const input = { appId, repository, repositoryId, level, ...(ref ? { ref } : {}), ...(options.environment ? { environment: options.environment } : {}) };
-    const trust = await (options.approval
-      ? ops.callOp<Trust>("strings.ci.trusts.add", input, { approval: options.approval })
-      : callWithApproval<Trust>(ops, "strings.ci.trusts.add", input, waitFor("A trusted repository can sign in to this app", options.json, deps))
-    ).catch((err: unknown) => pendingHint(err, `lefine ci trust add ${repository} --repository-id ${repositoryId}${ref ? ` --ref ${ref}` : ""}${options.environment ? ` --environment ${options.environment}` : ""} --level ${level}`));
+    const trust = await callWithApproval<Trust>(ops, "strings.ci.trusts.add", input, waitFor("A trusted repository can sign in to this app", options.json, deps, rerunWith(["ci", "trust", "add", repository], { "--repository-id": String(repositoryId), "--ref": ref, "--environment": options.environment, "--level": level, ...sameApp(options) }), options.approval));
     out(options.json, trust, () => {
       console.log(`\n  ${green("✓")} ${s(trust.repository)} can sign in to ${s(appId)} from GitHub Actions${trust.ref ? ` on ${s(trust.ref)}` : ""}. Keys last 15 minutes.`);
       console.log(dim("\n  In the workflow:\n"));
-      for (const line of workflowSnippet(appId).split("\n")) console.log(`    ${line}`);
+      for (const line of workflowSnippet(s(appId), s(canonicalLocale(app.sourceLocale))).split("\n")) console.log(`    ${line}`);
       console.log();
     });
   } catch (err) {

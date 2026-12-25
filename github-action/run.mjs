@@ -8,8 +8,9 @@
  */
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, readFileSync } from "node:fs";
-import { basename } from "node:path";
+import { accessSync, appendFileSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, posix, win32 } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const BOT_NAME = "github-actions[bot]";
@@ -163,8 +164,67 @@ export function filesToCommit(porcelainZ, inputs) {
     .filter((path) => inputs.includeSource || basename(path).toLowerCase() !== source);
 }
 
-function defaultExec(command, args, options = {}) {
-  const res = spawnSync(command, args, { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024, ...options });
+function isProgram(file) {
+  try {
+    if (!statSync(file).isFile()) return false;
+    accessSync(file, constants.X_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const isPath = (win) => (key) => (win ? key.toLowerCase() === "path" : key === "PATH");
+
+/**
+ * The PATH folders the checked-out repository cannot write: empty and relative entries, entries inside the repository that
+ * `cwd` belongs to (unless `cwd` holds the home folder) and any node_modules/.bin are left out.
+ */
+function programFolders({ env = process.env, cwd = process.cwd(), platform = process.platform, home = homedir(), exists = existsSync }) {
+  const win = platform === "win32";
+  const path = win ? win32 : posix;
+  const inside = (outer, inner) => {
+    const rel = path.relative(outer, inner);
+    return rel === "" || (!rel.startsWith("..") && !path.isAbsolute(rel));
+  };
+  const top = (start) => {
+    for (let at = start; !inside(at, home); at = path.dirname(at)) {
+      if (exists(path.join(at, ".git"))) return at;
+      if (path.dirname(at) === at) break;
+    }
+    return start;
+  };
+  const repo = top(path.resolve(cwd));
+  return (env[Object.keys(env).find(isPath(win))] ?? "")
+    .split(win ? ";" : ":")
+    .filter((dir) => path.isAbsolute(dir) && !/[\\/]node_modules[\\/]\.bin[\\/]?$/i.test(dir) && (!inside(repo, dir) || inside(cwd, home)));
+}
+
+/** The full path of a program, looked up in programFolders only. On Windows .com and .exe files count, the ones Node starts without a shell. */
+export function findProgram(name, { isFile = isProgram, ...machine } = {}) {
+  const win = (machine.platform ?? process.platform) === "win32";
+  for (const dir of programFolders(machine)) {
+    for (const ext of win ? [".com", ".exe"] : [""]) {
+      const file = (win ? win32 : posix).join(dir, name + ext);
+      if (isFile(file)) return file;
+    }
+  }
+  throw new Error(`${name} was not found in PATH (the checked-out folder is not searched).`);
+}
+
+/** The environment a program gets: PATH holds programFolders only, so what it starts (npx starts node) is not the repository's either. */
+function programEnv(machine) {
+  const { env = process.env, platform = process.platform } = machine;
+  const win = platform === "win32";
+  const rest = Object.entries(env).filter(([key]) => !isPath(win)(key) && !(win && key.toLowerCase() === "nodefaultcurrentdirectoryinexepath"));
+  return { ...Object.fromEntries(rest), PATH: programFolders(machine).join(win ? ";" : ":"), ...(win ? { NoDefaultCurrentDirectoryInExePath: "1" } : {}) };
+}
+
+/** Runs a program found with findProgram (or given by its full path) and collects its output. Never a shell. */
+export function defaultExec(command, args, options = {}, { spawn = spawnSync, isFile, ...given } = {}) {
+  const machine = { env: options.env, cwd: options.cwd, ...given };
+  const file = command === process.execPath ? command : findProgram(command, { isFile, ...machine });
+  const res = spawn(file, args, { encoding: "utf-8", maxBuffer: 64 * 1024 * 1024, ...options, env: programEnv(machine) });
   if (res.error) throw res.error;
   return { status: res.status ?? 1, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
 }

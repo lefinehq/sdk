@@ -10,10 +10,13 @@ import {
   checkDataStructure,
   checkJsxAttribute,
   checkJsxText,
+  checkLikelyText,
   checkStringVariable,
   checkTernaryLocale,
   checkToastMessage,
   checkTranslationFunction,
+  errorObjectNames,
+  isTextNode,
 } from "./rules/index.js";
 import type { Issue, LintConfig, RuleContext } from "./types.js";
 
@@ -70,6 +73,11 @@ interface NamespaceBinding {
   dynamic?: boolean;
 }
 
+export interface AnalyzeOptions {
+  /** Also report texts that are only likely ones, as "info" (rules/code/likely-text.ts). Off by default. */
+  likelyText?: boolean;
+}
+
 /**
  * Analyze a single file for hardcoded strings
  */
@@ -77,9 +85,10 @@ export async function analyzeFile(
   filePath: string,
   config?: LintConfig,
   verbose?: boolean,
+  options?: AnalyzeOptions,
 ): Promise<{ issues: Issue[]; stats: AnalyzerStats }> {
   const sourceText = readFileSync(filePath, "utf-8");
-  return analyzeSourceText(sourceText, filePath, config, verbose);
+  return analyzeSourceText(sourceText, filePath, config, verbose, options);
 }
 
 /**
@@ -125,6 +134,7 @@ export function analyzeSourceText(
   filePath: string,
   config?: LintConfig,
   verbose?: boolean,
+  options: AnalyzeOptions = {},
 ): { issues: Issue[]; stats: AnalyzerStats } {
   const sourceFile = ts.createSourceFile(
     filePath,
@@ -372,6 +382,8 @@ export function analyzeSourceText(
   const ternaryEnabled = rules["ternary-locale"] !== "off";
   const toastEnabled = rules["toast-message"] !== "off";
   const stringVarEnabled = rules["string-variable"] !== "off";
+  // Null when the rule is off; else the names of this file's error objects, which the rule needs.
+  const errorObjects = options.likelyText && rules["likely-text"] !== "off" ? errorObjectNames(sourceFile) : null;
   const dataStructureEnabled = config?.dataStructureDetection?.enabled !== false;
 
   function visit(node: ts.Node) {
@@ -476,6 +488,12 @@ export function analyzeSourceText(
     // String variable assignments
     if (stringVarEnabled && ts.isVariableDeclaration(node)) {
       const issue = checkStringVariable(node, ctx);
+      if (issue) issues.push(issue);
+    }
+
+    // Texts the rules above do not look at
+    if (errorObjects && isTextNode(node)) {
+      const issue = checkLikelyText(node, ctx, errorObjects);
       if (issue) issues.push(issue);
     }
 

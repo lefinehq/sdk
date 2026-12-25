@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.7.3
+
+### Patch Changes
+
+- Safer start of other programs.
+
 ## 0.7.2
 
 ### Patch Changes

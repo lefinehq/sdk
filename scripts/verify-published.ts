@@ -27,6 +27,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync
 import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { program } from "./program";
 
 const REPO = resolve(import.meta.dir, "..");
 const PACKAGES_DIR = join(REPO, "packages");
@@ -51,7 +52,7 @@ function readManifest(path: string): Manifest {
 
 function run(cmd: string, args: string[], cwd: string): { ok: boolean; output: string } {
   try {
-    const output = execFileSync(cmd, args, {
+    const output = execFileSync(program(cmd), args, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],

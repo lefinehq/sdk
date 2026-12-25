@@ -19,6 +19,23 @@ export function safeText(value: unknown): string {
   });
 }
 
+/** What was typed after a --token on this command line, also as it looks after safeText. Short ones are no keys. */
+function typedKeys(argv: string[]): string[] {
+  const typed = argv.flatMap((word, i) => (word.startsWith("--token=") ? [word.slice(8)] : argv[i - 1] === "--token" ? [word] : []));
+  return typed.flatMap((key) => [key, key.trim(), safeText(key)]).filter((key) => key.length > 5);
+}
+
+/**
+ * Takes keys out of a text about a request that failed: fetch and proxies quote the whole header. `keys` are the values
+ * that were sent; anything after "Bearer", what was typed as a --token (also at the wrong place, where an error repeats
+ * it) and anything that looks like a Lefine key goes too.
+ */
+export function hideKeys(text: string, ...keys: Array<string | undefined>): string {
+  let hidden = text;
+  for (const key of [...keys, ...typedKeys(process.argv)]) if (key) hidden = hidden.split(key).join("[key]");
+  return hidden.replace(/\bbearer\s+[^'"]+/gi, "Bearer [key]").replace(/\blfn_[A-Za-z0-9_-]{6,}/g, "[key]");
+}
+
 // JSON.stringify escapes C0 (\x00-\x1f) but not DEL, C1 or bidi controls: a C1 CSI (\x9b) can still drive a terminal.
 const UNSAFE_IN_JSON = new RegExp("[\\x7f-\\x9f\\u2028\\u2029\\u202a-\\u202e\\u2066-\\u2069]", "g");
 

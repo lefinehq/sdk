@@ -8,9 +8,9 @@
  * the Lefine API, the traded key lives in this process only.
  */
 
-import { LefineError } from "./client.js";
-import { type ResolvedLefineAuth, resolveApiUrl } from "./credentials.js";
-import { safeText } from "./safe-text.js";
+import { LefineError, networkError } from "./client.js";
+import { cleanKey, type ResolvedLefineAuth, resolveApiUrl } from "./credentials.js";
+import { hideKeys, safeText } from "./safe-text.js";
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -46,7 +46,7 @@ export async function githubActionsAuth(
     if (!res.ok || typeof body?.value !== "string") throw new Error(`HTTP ${res.status}`);
     idToken = body.value;
   } catch (err) {
-    throw new Error(`GitHub did not give this job an OIDC token (${safeText(err instanceof Error ? err.message : String(err))}). The job needs \`permissions: id-token: write\`.`);
+    throw new Error(`GitHub did not give this job an OIDC token (${safeText(hideKeys(err instanceof Error ? err.message : String(err), env.ACTIONS_ID_TOKEN_REQUEST_TOKEN))}). The job needs \`permissions: id-token: write\`.`);
   }
 
   // 2. Lefine: the GitHub token for a key of minutes.
@@ -58,7 +58,7 @@ export async function githubActionsAuth(
       body: JSON.stringify({ appId, token: idToken }),
     });
   } catch (err) {
-    throw new LefineError("NETWORK", err instanceof Error ? err.message : String(err));
+    throw networkError(err, idToken);
   }
   const body = (await res.json().catch(() => null)) as { access_token?: unknown; expires_in?: unknown; error_description?: unknown } | null;
   if (!res.ok || typeof body?.access_token !== "string") {
@@ -68,7 +68,7 @@ export async function githubActionsAuth(
       `GitHub Actions sign-in was refused: ${why} Set it up once with \`lefine ci trust add ${safeText(env.GITHUB_REPOSITORY ?? "owner/name")} --project ${safeText(appId)}\`, or set LEFINE_TOKEN.`,
     );
   }
-  const auth: ResolvedLefineAuth = { token: body.access_token, apiUrl, source: "oidc" };
+  const auth: ResolvedLefineAuth = { token: cleanKey(body.access_token, "The key from GitHub Actions sign-in", "Run the job again."), apiUrl, source: "oidc" };
   // A minute short of the key's life, so a long job trades again before the key runs out.
   const seconds = Number(body.expires_in);
   traded.set(`${apiUrl}|${appId}`, { auth, until: now + Math.max(0, (Number.isFinite(seconds) ? seconds : 900) - 60) * 1000 });

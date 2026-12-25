@@ -9,12 +9,14 @@ import { readFileSync } from "node:fs";
 import { loginCommand, logoutCommand, whoamiCommand } from "./lefine/auth-commands.js";
 import { resolveLefineAuth } from "./lefine/credentials.js";
 import { actionsCommand, runCommand } from "./lefine/actions-commands.js";
+import { checkApprovalOption } from "./lefine/approval-option.js";
 import { importCommand } from "./lefine/import-command.js";
 import { ciTrustAddCommand, ciTrustListCommand, ciTrustRemoveCommand } from "./lefine/ci-commands.js";
 import { contentPageCommand, contentPagesCommand, contentProjectsCommand, contentPublishCommand } from "./lefine/content-manage.js";
 import { contentTypesCommand } from "./lefine/content-types.js";
 import { contentPushCommand } from "./lefine/content-push.js";
 import { initCommand } from "./lefine/init-command.js";
+import { jsonUsageErrors } from "./lefine/json-usage.js";
 import { runBridge } from "./lefine/mcp-bridge.js";
 import { MCP_ABOUT, resolveMcpOptions } from "./lefine/mcp-config.js";
 import { allowedRoots } from "./lefine/mcp-paths.js";
@@ -59,6 +61,8 @@ program
   .name("lefine")
   .description("Lefine from the terminal: sign in, then push, check, publish and pull your strings")
   .version(pkg.version);
+jsonUsageErrors(program);
+checkApprovalOption(program);
 
 program
   .command("login")
@@ -74,7 +78,9 @@ program
   .command("init")
   .description("Sign in, pick the app, install lefine, and write lefine.ts plus a first translated page for Next or TanStack Start")
   .option("--app <id|slug>", "The app, without the question (CI)")
-  .option("--create <name>", "Create a new Strings app with this name first (a person approves it in Lefine)")
+  .option("--create <name>", "Create a new Strings app with this name first. Asks a person first if asking is on in Lefine")
+  .option("--new", "With --create: make the app even when one has this name")
+  .option("--approval <id>", "With --create: use the yes a person already gave (the waiting run prints this command)")
   .option("--source-locale <tag>", "With --create: the source language (default: en)")
   .option("--languages <tags>", "With --create: target languages, comma separated (e.g. de,pt-BR)")
   .option("-d, --dir <path>", "The app's directory")
@@ -108,7 +114,7 @@ const projectOptions = (cmd: ReturnType<typeof program.command>) =>
     .option("--json", "Machine-readable output");
 
 projectOptions(program.command("doctor").description("One report and a 0-100 score: hard-coded text in the code, texts that break, missing and unused keys"))
-  .option("--threshold <score>", "Fail under this score (default 70)")
+  .option("--threshold <score>", "Fail under this score (default 70). With 100, a missing translation fails it")
   .option("--verbose", "Show every finding")
   .action((options) => lefineDoctorCommand(options));
 
@@ -131,7 +137,10 @@ projectOptions(strings.command("push").description("Show what would change, then
   .option("--namespace <name>", "For a YAML, XLIFF, XML or .properties file: its namespace (default: the file's name)")
   .option("--locale <code>", "The file's language (default: the source). Another language sets its translations")
   .option("--all [folder]", "Every language file in the folder (default: <output>): de.json or i18next's de/common.json. Source first")
-  .option("-y, --yes", "Apply without asking (required in CI)")
+  // --overwrite first: declared after its --no- form, commander turns it on when neither is given.
+  .option("--overwrite", "With --yes: also replace translations that are in Lefine. --yes alone stops at them")
+  .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
+  .option("-y, --yes", "Apply without asking (required in CI). It does not replace a translation")
   .action((options) => stringsPushCommand(options));
 
 projectOptions(strings.command("check").description("Server checks (ICU, placeholders, markup) plus a scan of your code"))
@@ -151,8 +160,9 @@ projectOptions(strings.command("missing").description("Names in your code with n
   .option("--namespace <name>", "Only this namespace")
   .action((options) => stringsMissingCommand(options));
 
-projectOptions(strings.command("publish").description("Publish to the CDN after a person approves it in Lefine, and wait until every locale is verified"))
-  .option("-y, --yes", "Skip the question here; a person still approves the publish in Lefine (the CLI opens the page and waits)")
+projectOptions(strings.command("publish").description("Publish to the CDN and wait until every locale is verified. Goes live at once, unless you turned asking on in Lefine (Settings › API keys)"))
+  .option("-y, --yes", "Skip the question here. If asking is on in Lefine, the CLI opens the page and waits for a yes")
+  .option("--approval <id>", "Run a publish a person already approved")
   .action((options) => stringsPublishCommand(options));
 
 projectOptions(strings.command("status").description("Live revision, pending changes and the last CDN check")).action(
@@ -192,7 +202,7 @@ projectOptions(strings.command("runs [id]").description("Recent syncs, imports a
   .action((id, options) => runsCommand(id, options));
 
 const languages = strings.command("languages").description("The app's languages");
-projectOptions(languages.command("add <locale>").description("Add a language (a person approves it in Lefine)"))
+projectOptions(languages.command("add <locale>").description("Add a language. Asks a person first if asking is on in Lefine"))
   .option("--approval <id>", "Run an add a person already approved")
   .action((locale, options) => languagesAddCommand(locale, options));
 projectOptions(languages.command("remove <locale>").description("Remove a language and its translations (a person approves it in Lefine)"))
@@ -217,7 +227,10 @@ projectOptions(
   .option("--include-fuzzy", "PO entries marked fuzzy (needs review in the tool) come in as reviewed instead of being left out")
   .option("--namespace <name>", "Namespace for keys with no dot in them (default common)")
   .option("--state <state>", "For a format with no review state: reviewed (default) or approved (an export made with the tool's approved-only filter)")
-  .option("-y, --yes", "Apply without asking (required in CI)")
+  // --overwrite first: declared after its --no- form, commander turns it on when neither is given.
+  .option("--overwrite", "With --yes: also replace translations that are in Lefine. --yes alone stops at them")
+  .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
+  .option("-y, --yes", "Apply without asking (required in CI). It does not replace a translation")
   .action((path, options) => importCommand(path, options));
 
 program
@@ -245,7 +258,7 @@ projectOptions(trust.command("add <owner/name>").description("Let this repositor
   .option("--repository-id <id>", "GitHub's numeric id (default: from gh or GitHub's API)")
   .option("--ref <ref>", "Only runs on this branch or ref (main, refs/tags/v1)")
   .option("--environment <name>", "Only jobs in this GitHub environment")
-  .option("--level <level>", "read, write or publish (default write; a publish still asks a person)")
+  .option("--level <level>", "read, write or publish (default write). With publish, a publish goes live at once, unless the person who added the trust turned asking on in Lefine")
   .option("--approval <id>", "Run an add a person already approved")
   .action((repository, options) => ciTrustAddCommand(repository, options));
 
@@ -280,17 +293,18 @@ contentOptions(content.command("pages").description("A project's pages, newest f
 
 contentOptions(content.command("page <id>").description("One page: its languages and its data")).action((id, options) => contentPageCommand(id, options));
 
-contentOptions(content.command("publish <id>").description("Publish a page's latest version (a person approves it in Lefine; the CLI opens the page and waits)"))
+contentOptions(content.command("publish <id>").description("Publish a page's latest version. Goes live at once, unless you turned asking on in Lefine (Settings › API keys)"))
   .option("--locales <codes>", "Comma-separated languages (default: every language of the project)")
   .option("--approval <id>", "Run a publish a person already approved")
-  .option("-y, --yes", "Skip the question here; a person still approves in Lefine")
+  .option("-y, --yes", "Skip the question here. If asking is on in Lefine, the CLI opens the page and waits for a yes")
   .action((id, options) => contentPublishCommand(id, options));
 
-contentOptions(content.command("push").description("Make Lefine's content types match lefine.config.ts: shows the diff first, never deletes; a type change is approved in Lefine"))
+contentOptions(content.command("push").description("Make Lefine's content types match lefine.config.ts: shows the diff first, never deletes. A type change asks a person first if asking is on in Lefine"))
   .option("-c, --config <path>", "Config file (default: lefine.config.ts, .mts, .mjs, .js or .json here)")
   .option("-d, --dir <path>", "Directory to look in")
   .option("--dry-run", "Show what would change and stop")
-  .option("-y, --yes", "Skip the question here; a type change is still approved in Lefine")
+  .option("--approval <id>", "Use the yes a person already gave, for the first type that still changes")
+  .option("-y, --yes", "Skip the question here. If asking is on in Lefine, the CLI opens the page and waits for a yes")
   .action((options) => contentPushCommand(options));
 
 content
@@ -358,7 +372,13 @@ mcp.action(async (flags: { readOnly?: boolean; readonly?: boolean; toolsets?: st
     process.stderr.write(`lefine mcp: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exit(2);
   }
-  const found = resolveLefineAuth({});
+  let found: ReturnType<typeof resolveLefineAuth>;
+  try {
+    found = resolveLefineAuth({});
+  } catch (err) {
+    process.stderr.write(`lefine mcp: ${err instanceof Error ? err.message : String(err)}\n`);
+    process.exit(1);
+  }
   // Run by hand, the server waits for an app on stdin and looks stuck: say what it is, on stderr (stdout is MCP only).
   if (process.stdin.isTTY) process.stderr.write(`${MCP_HINT}\n`);
   if (!found) process.stderr.write("lefine mcp: not signed in. Run `npx @lefine/mcp setup` or set LEFINE_TOKEN.\n");

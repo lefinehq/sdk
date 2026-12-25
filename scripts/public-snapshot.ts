@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { DROPPED, PUBLIC_PATHS, findPrivateRefs, loadDenyList } from "./check-public";
+import { program } from "./program";
 
 const ROOT = resolve(import.meta.dir, "..");
 /** Root scripts that build or deploy what the snapshot leaves out. */
@@ -14,7 +15,7 @@ const DROPPED_SCRIPTS = ["landing:dev", "landing:build", "landing:deploy", "hydr
 const DROPPED_JOBS = ["landing-i18n"];
 
 function run(cmd: string, args: string[], cwd: string, input?: Buffer): Buffer {
-  const r = spawnSync(cmd, args, { cwd, input, maxBuffer: 1 << 30 });
+  const r = spawnSync(program(cmd), args, { cwd, input, maxBuffer: 1 << 30 });
   if (r.status !== 0) throw new Error(`${cmd} ${args.join(" ")}: ${r.stderr?.toString()}`);
   return r.stdout;
 }

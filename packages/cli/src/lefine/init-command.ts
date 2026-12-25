@@ -5,7 +5,7 @@
  * a name: an id survives renames and moves (names broke apps before). A file the app has is never replaced.
  */
 
-import { spawnSync } from "node:child_process";
+import { runSyncInherit, type ExecDeps } from "../utils/safe-exec.js";
 import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { select } from "@inquirer/prompts";
@@ -14,6 +14,7 @@ import { fail, loginCommand, out, type GlobalOptions } from "./auth-commands.js"
 import { callWithApproval, createOpClient } from "./client.js";
 import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { describeApp, detectFramework, installCommand, LOCALE, packageDeps, pickSample, planInit, renderNextLefine, type SampleText } from "./init-scaffold.js";
+import { rerunCommand, rerunWith } from "./rerun.js";
 import { safeText } from "./safe-text.js";
 import { waitFor, type Approvals } from "./strings-manage.js";
 import { canonicalLocale } from "./strings-commands.js";
@@ -28,8 +29,12 @@ export interface InitOptions extends GlobalOptions {
   force?: boolean;
   /** Commander's --no-install: do not add `lefine` to the app. */
   install?: boolean;
-  /** Create a Strings app with this name instead of picking one (strings.apps.create; a person approves it in Lefine). */
+  /** Create a Strings app with this name instead of picking one (strings.apps.create; asks a person first if asking is on). */
   create?: string;
+  /** With --create: make the app even when the workspace has one with this name. */
+  new?: boolean;
+  /** With --create: the id a person already approved. */
+  approval?: string;
   /** The new app's source language, with --create (default en). */
   sourceLocale?: string;
   /** The new app's target languages, comma separated, with --create. */
@@ -40,11 +45,20 @@ export interface InitOptions extends GlobalOptions {
 export const renderLefineFile = (app: Pick<AppSummary, "id" | "name" | "sourceLocale" | "targetLocales">): string => renderNextLefine(app);
 
 export type PickApp = (apps: AppSummary[]) => Promise<AppSummary>;
-/** Runs the install; returns whether it worked. Injected in tests. */
-export type RunInstall = (cmd: [string, ...string[]], cwd: string) => boolean;
+/** Runs the install; returns whether it worked. `json`: its own output goes to stderr. Injected in tests. */
+export type RunInstall = (cmd: [string, ...string[]], cwd: string, json?: boolean) => boolean;
 
 const ask: PickApp = (apps) => select({ message: "Which app?", choices: apps.map((a) => ({ name: `${a.name} (${a.slug})`, value: a })) });
-const runInstall: RunInstall = ([bin, ...args], cwd) => spawnSync(bin, args, { cwd, stdio: "inherit", shell: process.platform === "win32" }).status === 0;
+/**
+ * The install runs in the project folder, which is the repository: the package manager is found in PATH only and started
+ * without a shell. When it cannot be found, or is a start file this CLI cannot read, nothing runs and the caller prints
+ * the command. With --json its output goes to stderr: stdout holds the one JSON answer.
+ */
+export const runInstallWith =
+  (deps: ExecDeps = {}): RunInstall =>
+  ([bin, ...args], cwd, json) =>
+    runSyncInherit(bin, args, cwd, deps, json ? 2 : "inherit") === 0;
+const runInstall: RunInstall = runInstallWith();
 
 /** The first plain text of the app's live source locale, for the starter page; null when nothing is live yet. */
 async function liveSample(cdn: string, app: AppSummary): Promise<SampleText | null> {
@@ -62,6 +76,16 @@ async function liveSample(cdn: string, app: AppSummary): Promise<SampleText | nu
 
 const FRAMEWORK_NAME = { next: "Next.js", "tanstack-start": "TanStack Start", react: "React" } as const;
 
+/** What a printed `init` command repeats: where the files go, and how it was run. */
+const sameFolder = (options: InitOptions) => ({
+  "--dir": options.dir,
+  "--output": options.output,
+  "--force": options.force,
+  "--no-install": options.install === false,
+  "--api-url": options.apiUrl,
+  "--json": options.json,
+});
+
 /** strings.apps.create for `init --create`: the input is built here, the owner/admin check and the plan limit stay on the server. */
 async function createApp(ops: ReturnType<typeof createOpClient>, options: InitOptions, framework: keyof typeof FRAMEWORK_NAME, deps: Approvals): Promise<AppSummary> {
   const name = (options.create ?? "").trim();
@@ -75,7 +99,19 @@ async function createApp(ops: ReturnType<typeof createOpClient>, options: InitOp
     .map(canonicalLocale)
     .filter((l, i, all) => l !== sourceLocale && all.indexOf(l) === i);
   const input = { name, platform: "web", framework: FRAMEWORK_NAME[framework], product: name, sourceLocale, targetLocales };
-  const created = await callWithApproval<AppSummary>(ops, "strings.apps.create", input, waitFor("A new app counts against the plan's project limit", options.json, deps));
+  if (!options.new) {
+    // The server makes another app on each call, also with the same name: a second run would leave two apps.
+    const same = (n: string) => n.trim().toLowerCase();
+    const found = itemsOf<AppSummary>(await ops.callOp("strings.apps.list", {})).find((a) => same(a.name) === same(name));
+    if (found) {
+      throw new Error(
+        `This workspace already has an app named ${safeText(found.name)} (${safeText(found.id)}). Connect this folder to it: \`${rerunCommand(["init"], { "--app": safeText(found.id), ...sameFolder(options) })}\`. To make a second app anyway, add \`--new\`.`,
+      );
+    }
+  }
+  // The same flags make the same input: the server ties the person's yes to it.
+  const rerun = rerunWith(["init"], { "--create": name, "--new": options.new, "--source-locale": options.sourceLocale, "--languages": options.languages, ...sameFolder(options) });
+  const created = await callWithApproval<AppSummary>(ops, "strings.apps.create", input, waitFor("A new app counts against the plan's project limit", options.json, deps, rerun, options.approval));
   // The server answers with the app as stored; the list shape (keyCount) is filled for the scaffold.
   return { ...created, keyCount: created.keyCount ?? 0, targetLocales: created.targetLocales ?? targetLocales };
 }
@@ -87,7 +123,7 @@ export async function initCommand(options: InitOptions, pick: PickApp = ask, ins
 
     let auth = resolveLefineAuth(options);
     if (!auth) {
-      await loginCommand({ apiUrl: options.apiUrl, json: options.json });
+      await loginCommand({ apiUrl: options.apiUrl, json: options.json, nested: true }, { sleep: deps.sleep, openBrowser: deps.openBrowser, now: deps.now });
       auth = resolveLefineAuth(options);
       if (!auth) throw new Error("Not signed in. Run `lefine login`, then `lefine init` again.");
     }
@@ -146,7 +182,7 @@ export async function initCommand(options: InitOptions, pick: PickApp = ask, ins
     if (options.install !== false && !packageDeps(dir).lefine && existsSync(resolve(dir, "package.json"))) {
       const cmd = installCommand(dir);
       if (!options.json) console.log(dim(`  ${cmd.join(" ")}`));
-      installed = install(cmd, dir);
+      installed = install(cmd, dir, options.json);
     }
 
     const { label, next } = describeApp(framework, dir);

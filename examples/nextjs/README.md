@@ -11,7 +11,7 @@ You need a Lefine app with English and German (any app; `npx lefine apps` lists 
 npm install
 npx lefine login                                         # once; opens the browser to sign in
 npx lefine strings push --all locales --yes --project app_...   # the texts in locales/ go to your app
-npx lefine strings publish --yes --project app_...       # a person approves it in Lefine; then it is live
+npx lefine strings publish --yes --project app_...       # live at once, unless you turned asking on in Lefine
 LEFINE_APP=app_... npm run dev                           # http://localhost:3000 → /en, click "de"
 ```
 

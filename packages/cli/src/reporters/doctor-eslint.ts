@@ -68,10 +68,11 @@ function renderScoreBar(score: number, width = 20): { plain: string; rendered: s
   };
 }
 
-function renderCategoryRow(name: string, score: number, issueCount: number): FramedLine {
+function renderCategoryRow(name: string, score: number, issueCount: number, toLookAt = 0, whenNone = "clean"): FramedLine {
   const { color } = getGrade(score);
   const bar = renderScoreBar(score, 10);
-  const detail = issueCount > 0 ? `${issueCount} issues` : "clean";
+  const parts = [...(issueCount > 0 ? [`${issueCount} issues`] : []), ...(toLookAt > 0 ? [`${toLookAt} to look at`] : [])];
+  const detail = parts.length > 0 ? parts.join(", ") : whenNone;
   const scoreStr = String(score).padStart(3);
 
   const plain = `${name.padEnd(14)} ${bar.plain}  ${scoreStr}  ${detail}`;
@@ -83,6 +84,9 @@ function renderCategoryRow(name: string, score: number, issueCount: number): Fra
 
 const SEVERITY_ORDER: Record<string, number> = { error: 0, warning: 1, info: 2 };
 const KEY_BASED_RULES = new Set(["missing-in-remote", "unused-remote-key"]);
+/** One line per finding, each with its own words (a language and what it misses). */
+const MESSAGE_RULES = new Set(["incomplete-language"]);
+const LIKELY_RULE = "likely-text";
 
 function colorizeBySeverity(text: string, severity: string): string {
   if (severity === "error") return red(text);
@@ -127,11 +131,28 @@ function buildKeyEntries(diagnostics: I18nDiagnostic[]): string[] {
 const MAX_RULE_GROUPS = 5;
 const MAX_ITEMS_PER_GROUP = 5;
 const MAX_ITEMS_PER_GROUP_VERBOSE = 20;
+const MAX_LIKELY = 10;
+const MAX_LIKELY_VERBOSE = 100;
+
+/** Likely texts, apart from the findings: a guess, so no mark and no points off. */
+function printLikelyTexts(diagnostics: I18nDiagnostic[], verbose: boolean): void {
+  const likely = diagnostics.filter((d) => d.rule === LIKELY_RULE);
+  if (likely.length === 0) return;
+  console.log(`  ${bold("Look at these too")} ${dim(`(${likely.length}, no points off)`)}`);
+  if (likely[0].help) console.log(dim(`    ${likely[0].help}`));
+  const shown = likely.slice(0, verbose ? MAX_LIKELY_VERBOSE : MAX_LIKELY);
+  for (const d of shown) console.log(dim(`    ${d.filePath}:${d.line}  ${d.message.replace(/^Likely text: /, "")}`));
+  if (likely.length > shown.length) console.log(dim(`    ... and ${likely.length - shown.length} more (${verbose ? "" : "--verbose or "}--json)`));
+  console.log();
+}
 
 // ── Main Reporter ───────────────────────────────────────────────────
 
-/** `brand`: the name after "i18n Doctor" in the box (the lefine CLI passes "lefine"). */
-export function reportEslint(report: DoctorReport, verbose = false, brand = "better-i18n"): void {
+/**
+ * `brand`: the name after "i18n Doctor" in the box (the lefine CLI passes "lefine"). `whenNone`: what a category with no
+ * finding says instead of "clean", for one that was not checked in full.
+ */
+export function reportEslint(report: DoctorReport, verbose = false, brand = "better-i18n", whenNone: Record<string, string> = {}): void {
   const { score, summary, diagnostics } = report;
   const { color, letter } = getGrade(score.total);
 
@@ -171,8 +192,9 @@ export function reportEslint(report: DoctorReport, verbose = false, brand = "bet
   const categories = ["Coverage", "Quality", "Code", "Structure", "Performance"];
   for (const cat of categories) {
     const catScore = score.categories[cat] ?? 100;
-    const count = summary.byCategory[cat] ?? 0;
-    boxLines.push(renderCategoryRow(cat, catScore, count));
+    const likely = diagnostics.filter((d) => d.rule === LIKELY_RULE && d.category === cat).length;
+    const count = (summary.byCategory[cat] ?? 0) - likely;
+    boxLines.push(renderCategoryRow(cat, catScore, count, likely, whenNone[cat]));
   }
 
   boxLines.push(fl("")); // empty line
@@ -198,7 +220,7 @@ export function reportEslint(report: DoctorReport, verbose = false, brand = "bet
     (d) => d.severity === "error" || d.severity === "warning",
   );
 
-  if (actionable.length === 0) return;
+  if (actionable.length === 0) return printLikelyTexts(diagnostics, verbose);
 
   // Group by rule
   const byRule = new Map<string, I18nDiagnostic[]>();
@@ -219,6 +241,15 @@ export function reportEslint(report: DoctorReport, verbose = false, brand = "bet
     const count = diags.length;
     const countLabel =
       count > 1 ? colorizeBySeverity(` (${count})`, first.severity) : "";
+
+    if (MESSAGE_RULES.has(rule)) {
+      const shown = diags.slice(0, maxItems);
+      for (const d of shown) console.log(`  ${icon} ${d.message}`);
+      if (count > shown.length) console.log(dim(`    ... and ${count - shown.length} more`));
+      if (first.help) console.log(dim(`    ${first.help}`));
+      console.log();
+      continue;
+    }
 
     console.log(`  ${icon} ${first.message}${countLabel}`);
 
@@ -255,6 +286,8 @@ export function reportEslint(report: DoctorReport, verbose = false, brand = "bet
     console.log(dim(`  ... and ${hiddenGroupCount} more rules`));
     console.log();
   }
+
+  printLikelyTexts(diagnostics, verbose);
 
   // ── Tips ──────────────────────────────────────────────────────
   const CODE_RULES = new Set([

@@ -13,8 +13,8 @@
  * diagnose() vs scan() pattern: pure data vs UI concerns.
  */
 
-import { execFileSync } from "node:child_process";
 import { relative } from "node:path";
+import { runSyncText, type ExecDeps } from "../utils/safe-exec.js";
 import { collectFiles } from "../analyzer/file-collector.js";
 import { analyzeFile } from "../analyzer/index.js";
 import type { Issue, LintConfig } from "../analyzer/types.js";
@@ -51,6 +51,8 @@ export interface DoctorOptions {
   passThreshold?: number;
   /** Read only local locale files, never a CDN (the lefine CLI: its server compares instead). */
   skipRemote?: boolean;
+  /** Also report likely texts as "info" (rules/code/likely-text.ts). They never lower the score. */
+  likelyText?: boolean;
   /** Gets every issue the code analysis found (the lefine CLI sends the keys to its server). Not in the report. */
   onIssues?: (issues: Issue[]) => void;
 }
@@ -114,6 +116,7 @@ export async function diagnose(
       directory,
       lintConfig,
       options.verbose,
+      options.likelyText,
     );
     diagnostics.push(...result.codeDiagnostics);
     for (const key of result.keys) codeKeys.add(key);
@@ -206,6 +209,7 @@ async function runCodeAnalysis(
   directory: string,
   lintConfig?: LintConfig,
   verbose?: boolean,
+  likelyText?: boolean,
 ): Promise<{
   codeDiagnostics: I18nDiagnostic[];
   keys: string[];
@@ -223,7 +227,7 @@ async function runCodeAnalysis(
 
   for (const file of files) {
     try {
-      const { issues } = await analyzeFile(file, lintConfig, verbose);
+      const { issues } = await analyzeFile(file, lintConfig, verbose, { likelyText });
 
       for (const issue of issues) {
         allIssues.push(issue);
@@ -233,8 +237,8 @@ async function runCodeAnalysis(
           keys.push(issue.key);
         }
 
-        // Convert hardcoded string warnings to diagnostics
-        if (issue.severity === "warning") {
+        // Convert hardcoded string warnings (and likely texts) to diagnostics
+        if (issue.severity === "warning" || issue.type === "likely-text") {
           codeDiagnostics.push(adaptIssueToDiagnostic(issue, directory));
         }
       }
@@ -529,6 +533,8 @@ function adaptIssueToDiagnostic(issue: Issue, rootDir: string): I18nDiagnostic {
 }
 
 function mapIssueTypeToRuleId(issue: Issue): string {
+  // First: the message holds the found text, which may say "toast".
+  if (issue.type === "likely-text") return "likely-text";
   const msg = issue.message.toLowerCase();
   if (msg.includes("jsx text") || issue.type === "jsx-text") return "jsx-text";
   if (msg.includes("jsx attribute") || issue.type === "jsx-attribute")
@@ -542,26 +548,24 @@ function mapIssueTypeToRuleId(issue: Issue): string {
 
 // ── Git Info ────────────────────────────────────────────────────────
 
-function getGitInfo(): DoctorReport["git"] {
-  try {
-    const commit = execFileSync("git", ["rev-parse", "HEAD"], {
-      encoding: "utf-8",
-    }).trim();
-    const ref = execFileSync(
-      "git",
-      ["symbolic-ref", "--short", "HEAD"],
-      { encoding: "utf-8" },
-    ).trim();
-
-    return {
-      commit,
-      ref,
-      // GitHub Actions env vars
-      actor: process.env.GITHUB_ACTOR,
-      repository: process.env.GITHUB_REPOSITORY,
-      repositoryId: process.env.GITHUB_REPOSITORY_ID,
-    };
-  } catch {
-    return undefined;
-  }
+/**
+ * The commit and branch of the folder the CLI runs in, or undefined (not a repository, or no git).
+ * git is looked up in PATH only, by absolute path: never by bare name, which on Windows finds a `git.exe` in the
+ * current folder (the repository) first. `core.fsmonitor` is turned off: these two commands do not run it
+ * (checked with a repository that sets it), but the repository's own config is untrusted input to git.
+ */
+export function getGitInfo(deps: ExecDeps = {}): DoctorReport["git"] {
+  const git = (...args: string[]) => runSyncText("git", ["-c", "core.fsmonitor=false", ...args], undefined, deps)?.trim();
+  const commit = git("rev-parse", "HEAD");
+  const ref = git("symbolic-ref", "--short", "HEAD");
+  if (!commit || !ref) return undefined;
+  const env = deps.env ?? process.env;
+  return {
+    commit,
+    ref,
+    // GitHub Actions env vars
+    actor: env.GITHUB_ACTOR,
+    repository: env.GITHUB_REPOSITORY,
+    repositoryId: env.GITHUB_REPOSITORY_ID,
+  };
 }

@@ -76,12 +76,23 @@ export interface ResolvedLefineAuth {
 export const resolveApiUrl = (flag?: string): string =>
   (flag || process.env.LEFINE_API_URL || DEFAULT_API_URL).replace(/\/+$/, "");
 
+/**
+ * A key as it can be sent: without the spaces and line breaks around it. One that a header cannot hold is refused here,
+ * before any call, because fetch quotes the whole header in its error. The sentence never shows the key.
+ */
+export function cleanKey(raw: string, from: string, fix = "Copy it again, in one line."): string {
+  const key = raw.trim();
+  if (!key) throw new Error(`${from} is empty. ${fix}`);
+  if (!/^[\x21-\x7e]+$/.test(key)) throw new Error(`${from} has a line break, a space or another character that a key never has. ${fix}`);
+  return key;
+}
+
 export function resolveLefineAuth(options: { token?: string; apiUrl?: string }): ResolvedLefineAuth | null {
   if (options.token) {
-    return { token: options.token, apiUrl: resolveApiUrl(options.apiUrl), source: "flag" };
+    return { token: cleanKey(options.token, "The key in --token"), apiUrl: resolveApiUrl(options.apiUrl), source: "flag" };
   }
   if (process.env.LEFINE_TOKEN) {
-    return { token: process.env.LEFINE_TOKEN, apiUrl: resolveApiUrl(options.apiUrl), source: "env" };
+    return { token: cleanKey(process.env.LEFINE_TOKEN, "The key in LEFINE_TOKEN"), apiUrl: resolveApiUrl(options.apiUrl), source: "env" };
   }
   const stored = loadCredentials();
   if (stored) {
@@ -94,7 +105,7 @@ export function resolveLefineAuth(options: { token?: string; apiUrl?: string }):
         `This key belongs to ${saved}. Run \`lefine login --api-url ${resolveApiUrl(override)}\` to use another server.`,
       );
     }
-    return { token: stored.token, apiUrl: saved, source: "file" };
+    return { token: cleanKey(stored.token, "The saved key", "Run `lefine login` to get a new one."), apiUrl: saved, source: "file" };
   }
   return null;
 }

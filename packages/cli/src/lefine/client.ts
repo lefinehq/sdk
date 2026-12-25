@@ -5,7 +5,7 @@
  */
 
 import type { LefineWorkspace } from "./credentials.js";
-import { safeText } from "./safe-text.js";
+import { hideKeys, safeText } from "./safe-text.js";
 
 export type OpErrorCode =
   | "UNAUTHORIZED"
@@ -18,6 +18,7 @@ export type OpErrorCode =
   | "MODULE_OFF"
   | "BAD_INPUT"
   | "CONFLICT"
+  | "PAYMENT_REQUIRED"
   | "INTERNAL"
   | "NETWORK";
 
@@ -33,6 +34,8 @@ export class LefineError extends Error {
     readonly code: OpErrorCode,
     message: string,
     readonly approval?: ApprovalLink,
+    /** The command that does this once a person approved it. */
+    readonly rerun?: string,
   ) {
     super(message);
     this.name = "LefineError";
@@ -61,6 +64,7 @@ export function explainError(err: LefineError): string {
       return "This action needs your confirmation. Run it again with --yes.";
     case "APPROVAL_REQUIRED":
     case "APPROVAL_PENDING":
+      if (err.approval && err.rerun) return `Once a person approves ${err.approval.url} , run ${err.rerun}`;
       return `A person must approve this in Lefine first${err.approval ? `: ${err.approval.url}` : ""}. Approve it there, then run the command again.`;
     case "APPROVAL_REFUSED":
       return `Nothing was published: ${err.message}`;
@@ -68,6 +72,9 @@ export function explainError(err: LefineError): string {
       return `The server rejected the input: ${bare(err.message)}.`;
     case "CONFLICT":
       return `Something changed while you were working: ${bare(err.message)}. Preview again and retry.`;
+    case "PAYMENT_REQUIRED":
+      // The server says what is missing and where to get it.
+      return err.message;
     case "NETWORK":
       return `Could not reach Lefine: ${bare(err.message)}. Check your connection or --api-url.`;
     default:
@@ -99,6 +106,10 @@ export interface MeResponse {
   apps: string[] | null;
 }
 
+/** A request that got no answer. Its text never holds what was sent as a key. */
+export const networkError = (err: unknown, ...keys: Array<string | undefined>): LefineError =>
+  new LefineError("NETWORK", hideKeys(err instanceof Error ? err.message : String(err), ...keys));
+
 async function post(url: string, body: unknown, bearer?: string): Promise<Response> {
   try {
     return await fetch(url, {
@@ -111,7 +122,7 @@ async function post(url: string, body: unknown, bearer?: string): Promise<Respon
       body: JSON.stringify(body),
     });
   } catch (err) {
-    throw new LefineError("NETWORK", err instanceof Error ? err.message : String(err));
+    throw networkError(err, bearer);
   }
 }
 
@@ -151,7 +162,7 @@ export async function getMe(apiUrl: string, bearer: string): Promise<MeResponse>
   try {
     res = await fetch(`${apiUrl}/v1/me`, { headers: { Authorization: `Bearer ${bearer}`, Accept: "application/json" } });
   } catch (err) {
-    throw new LefineError("NETWORK", err instanceof Error ? err.message : String(err));
+    throw networkError(err, bearer);
   }
   if (res.status === 401) throw new LefineError("UNAUTHORIZED", "invalid key");
   if (!res.ok) throw new LefineError("INTERNAL", `/v1/me failed (HTTP ${res.status})`);
@@ -169,6 +180,9 @@ export interface OpClient {
   apiUrl?: string;
 }
 
+/** The shape of an approval's id. */
+export const APPROVAL_ID = /^apr_[0-9a-f]{32}$/;
+
 /**
  * The approval page to open in a browser, or null to only print it: a well-formed link (/approvals/apr_ and 32 hex,
  * the id the server gave) on the same host as the API the CLI talks to. The dashboard and the API share a host
@@ -181,7 +195,7 @@ export function approvalUrlToOpen(link: ApprovalLink, apiUrl: string | undefined
     const api = new URL(apiUrl);
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
     if (url.hostname !== api.hostname) return null;
-    if (!/^apr_[0-9a-f]{32}$/.test(link.id) || url.pathname !== `/approvals/${link.id}`) return null;
+    if (!APPROVAL_ID.test(link.id) || url.pathname !== `/approvals/${link.id}`) return null;
     return url.href;
   } catch {
     return null;
@@ -206,7 +220,7 @@ export function createOpClient(apiUrl: string, bearer: string): OpClient {
       try {
         res = await fetch(`${apiUrl}/v1/approvals/${encodeURIComponent(id)}`, { headers: { Authorization: `Bearer ${bearer}`, Accept: "application/json" } });
       } catch (err) {
-        throw new LefineError("NETWORK", err instanceof Error ? err.message : String(err));
+        throw networkError(err, bearer);
       }
       const body = await readJson(res);
       if (res.status === 401) throw new LefineError("UNAUTHORIZED", "invalid key");
@@ -227,14 +241,28 @@ export interface ApprovalWaitDeps {
   say?: (line: string) => void;
   /** Why it asks, first words of the line: default "This goes live" (a publish). */
   why?: string;
+  /** The command that sends this same input again with an approval's id (rerunWith). */
+  rerun?: (approval: string) => string;
+  /** --approval: a person answered an earlier run, so nothing waits here. */
+  approval?: string;
 }
 
 /**
  * Runs an action; when it asks first, a person approves it in Lefine (#55). The CLI opens the approval page, waits
  * while the person answers, then sends the same call again with the approval id. Nothing here can approve: a
  * decline, an expiry or a change since the person looked stops it, and so does nobody answering in time (CI).
+ *
+ * The yes outlives this process: the command that uses it is printed before the wait, because a wait that is killed says
+ * nothing. The server ties an approval to the exact input, so that command must send the same one.
  */
 export async function callWithApproval<T>(ops: OpClient, name: string, input: unknown, deps: ApprovalWaitDeps = {}): Promise<T> {
+  const later = (id: string) => deps.rerun?.(safeText(id));
+  if (deps.approval) {
+    return ops.callOp<T>(name, input, { approval: deps.approval }).catch((err: unknown) => {
+      if (err instanceof LefineError && err.code === "APPROVAL_PENDING" && err.approval) throw new LefineError(err.code, err.message, err.approval, later(err.approval.id));
+      throw err;
+    });
+  }
   try {
     return await ops.callOp<T>(name, input);
   } catch (err) {
@@ -249,6 +277,11 @@ export async function callWithApproval<T>(ops: OpClient, name: string, input: un
     // Opened only when it is an approval page of the server this CLI talks to; printed in every case.
     const open = approvalUrlToOpen(link, ops.apiUrl);
     if (open) deps.openBrowser?.(open);
+    const command = later(link.id);
+    if (command) {
+      say("  If this stops before the answer, the yes still counts. Then run:");
+      say(`    ${command}`);
+    }
     say(`  Waiting for the answer... (Ctrl+C stops waiting; nothing is ${deps.why ? "done" : "published"} without the yes)`);
     const deadline = now() + (deps.waitMs ?? 15 * 60_000);
     for (;;) {
@@ -258,7 +291,7 @@ export async function callWithApproval<T>(ops: OpClient, name: string, input: un
       if (state !== "pending") {
         throw new LefineError("APPROVAL_REFUSED", state === "declined" ? "it was declined in Lefine." : state === "expired" ? "nobody answered in time." : `the approval is ${state}.`, link);
       }
-      if (now() >= deadline) throw new LefineError("APPROVAL_PENDING", `nobody approved it in time; it still waits at ${link.url}`, link);
+      if (now() >= deadline) throw new LefineError("APPROVAL_PENDING", `nobody approved it in time; it still waits at ${link.url}`, link, command);
     }
     return ops.callOp<T>(name, input, { approval: link.id });
   }

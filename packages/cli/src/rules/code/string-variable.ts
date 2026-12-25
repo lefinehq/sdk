@@ -141,7 +141,7 @@ export function checkStringVariable(
  * - Must start with a capital letter OR contain a space
  * - Must not match any ignore patterns
  */
-function isUserFacingText(text: string): boolean {
+export function isUserFacingText(text: string): boolean {
   // Too short
   if (text.length < 5) return false;
 

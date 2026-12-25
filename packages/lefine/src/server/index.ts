@@ -44,10 +44,10 @@ export interface ServerConfig {
   /** A new release replaced a language's texts: call `load` again and set the new props. */
   onUpdate?: (update: StringsUpdate) => void;
   /**
-   * Anonymous SDK analytics, on by default once `workspaceId` is set: missing keys per language, load time and cache use, and
-   * the platform (OS, app version, device class, language) on the manifest request. No device id, no user id, no IP; batched
-   * at most once a minute; `false` turns all of it off (the manifest request then carries nothing extra). Per-event switches:
-   * `{ missingKeys, perf }`. What is sent and the rules: https://github.com/lefinehq/lefine docs/sdk-analytics.md
+   * Anonymous SDK analytics, off by default. `{ workspaceId }` turns them on: missing keys per language, load time and cache
+   * use, and the platform (OS, app version, device class, language) on the manifest request. No device id, no user id, no IP;
+   * batched at most once a minute. Left out or `false`: nothing is recorded, sent or added to the manifest request. Per-event
+   * switches: `{ missingKeys, perf }`. What is sent and the rules: the privacy section of this package's README.
    */
   analytics?: AnalyticsConfig | false;
 }
@@ -130,7 +130,7 @@ export function createCore(config: ServerConfig, options: { runtime?: "next"; fe
     throw new Error(`lefine: timeZone "${timeZone}" is not one Intl knows. Use an IANA name like "Europe/Istanbul".`);
   }
 
-  /** A locale's texts: the edge's compiled file, or compiled here once per published version. */
+  /** A locale's texts, compiled here once per published version (or the compiled form a snapshot saved). */
   async function messages(locale: string): Promise<MessageTree> {
     const file = await loader.load(locale);
     const key = `${file.locale}|${file.stamp}`;

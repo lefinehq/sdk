@@ -29,6 +29,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { program } from "./program";
 
 const REPO = fileURLToPath(new URL("..", import.meta.url));
 const DRY = process.argv.includes("--dry-run");
@@ -165,12 +166,12 @@ export function sha256sums(packed: Packed[]): string {
 }
 
 function npmIntegrity(name: string, version: string): string {
-  const r = spawnSync("npm", ["view", `${name}@${version}`, "dist.integrity", "--prefer-online"], { encoding: "utf-8" });
+  const r = spawnSync(program("npm"), ["view", `${name}@${version}`, "dist.integrity", "--prefer-online"], { encoding: "utf-8" });
   return r.status === 0 ? r.stdout.trim() : "";
 }
 
 function onNpm(name: string, version: string): boolean {
-  const r = spawnSync("npm", ["view", `${name}@${version}`, "version", "--prefer-online"], { encoding: "utf-8" });
+  const r = spawnSync(program("npm"), ["view", `${name}@${version}`, "version", "--prefer-online"], { encoding: "utf-8" });
   return r.status === 0 && r.stdout.trim() === version;
 }
 
@@ -221,9 +222,9 @@ async function main(): Promise<void> {
       continue;
     }
     // --quiet prints only the tarball's file name.
-    const packed = execFileSync("bun", ["pm", "pack", "--destination", out, "--quiet"], { cwd: p.dir, encoding: "utf-8" }).trim().split("\n").pop()!;
+    const packed = execFileSync(program("bun"), ["pm", "pack", "--destination", out, "--quiet"], { cwd: p.dir, encoding: "utf-8" }).trim().split("\n").pop()!;
     const tarball = join(out, basename(packed));
-    const manifest = execFileSync("tar", ["-xOzf", tarball, "package/package.json"], { encoding: "utf-8" });
+    const manifest = execFileSync(program("tar"), ["-xOzf", tarball, "package/package.json"], { encoding: "utf-8" });
     if (manifest.includes('"workspace:')) {
       console.log(`FAILED   ${id}: the tarball still has a workspace: range (run bun install so the lockfile knows the versions)`);
       failed.push(id);
@@ -240,7 +241,7 @@ async function main(): Promise<void> {
     const record: Packed = { name: p.name, version: p.version, tarball: basename(tarball), ...digests(tarball), result: "failed" };
     records.push(record);
     console.log(`packed   ${id} sha256:${record.sha256}`);
-    const publish = spawnSync("npm", ["publish", tarball, "--access", "public", ...distTag(p.version), ...(DRY ? ["--dry-run"] : [])], { stdio: "inherit" });
+    const publish = spawnSync(program("npm"), ["publish", tarball, "--access", "public", ...distTag(p.version), ...(DRY ? ["--dry-run"] : [])], { stdio: "inherit" });
     if (DRY) {
       console.log(publish.status === 0 ? `dry-run  ${id}` : `FAILED   ${id} (dry run)`);
       if (publish.status === 0) record.result = "dry-run";
@@ -267,7 +268,7 @@ async function main(): Promise<void> {
       continue;
     }
     record.result = "published";
-    spawnSync("git", ["tag", id], { cwd: REPO, stdio: "ignore" });
+    spawnSync(program("git"), ["tag", id], { cwd: REPO, stdio: "ignore" });
     console.log(`New tag: ${id}`);
   }
   if (OUT) {
