@@ -59,13 +59,13 @@ error that says so.
 | `lefine/content/media` | `mediaUrl(project, mediaId, size)`: the edge URL of an image or file an upload field holds | 0.2 KB |
 | `lefine/content/config` | `defineContent`: content types in your repo, for `npx lefine content push` (diff first, never deletes) | build |
 | `lefine/content/live-preview` | `onDocumentSaved`, `ready`: follow Lefine's editor on a draft page; `/react`: `<RefreshOnSave refresh={router.refresh} />` | client |
-| `lefine/analytics` | The anonymous analytics core (no React): `createAnalytics`, `resolveAnalytics`, `bindLifecycle`, `platformFromReactNative`. Strings and Content use it for you | 2.5 KB |
+| `lefine/analytics` | The anonymous analytics core (no React): `createAnalytics`, `resolveAnalytics`, `bindLifecycle`, `platformFromReactNative`. Strings and Content use it once you pass `analytics` | 2.5 KB |
 | `lefine/compile` | `compile`, `compileMessages` (server, build) | server |
 | `npx lefine` | `init`, `setup` (add Lefine to Claude Code, Cursor, VS Code, Windsurf, Codex, Gemini CLI, Zed; `--list`, `--remove`, `--doctor`), `login`, `doctor`, `apps`, `strings` (`pull`, `push`, `check`, `unused`, `missing`, `publish`, `status`, `types`, `snapshot`, `keys`, `runs`, `languages`), `import`, `migrate`, `content` (`projects`, `pages`, `page`, `publish`, `push`, `types`), `actions`, `run`, `ci trust`, `mcp`. Start with `npx lefine init` | CLI |
 
-## Privacy: anonymous analytics (on, one switch to turn it off)
+## Privacy: anonymous analytics (off, you turn it on)
 
-Strings and Content report, in batches, what the Lefine dashboard shows you: **which keys had no text in which language** (as real
+Nothing is recorded or sent until you pass `analytics`. With it, Strings and Content report, in batches, what the Lefine dashboard shows you: **which keys had no text in which language** (as real
 apps saw them), cache hits and misses, load time, which language was served instead of the one asked for, the platform, and which
 content types and entries are read. It is written once, in `lefine/analytics` (no React import); `lefine/react`, `lefine/next` and
 React Native only add a thin hook. Numbers are client-reported, never proof.
@@ -78,10 +78,10 @@ edge too. The browser request is `POST https://cdn.lefine.ai/v1/sdk/events` (`te
 (a local or staging edge) it goes to `{cdn}/v1/sdk/events` instead, never to production.
 
 ```ts
-createStrings({ project: "app_...", analytics: { workspaceId: "ws_..." } });                       // on once the workspace is named
+createStrings({ project: "app_...", analytics: { workspaceId: "ws_..." } });                       // on
 createStrings({ project: "app_...", analytics: { workspaceId: "ws_...", missingKeys: false } });   // one type off: missingKeys, perf
-createStrings({ project: "app_...", analytics: false });                                           // all off: nothing recorded, nothing added to the manifest request
-createContentClient({ workspaceId: "ws_...", projectId: "prj_...", analytics: { contentReads: false } });
+createStrings({ project: "app_...", analytics: false });                                           // off, the same as leaving it out: nothing recorded, nothing added to the manifest request
+createContentClient({ workspaceId: "ws_...", projectId: "prj_...", analytics: {} });               // on for Content
 ```
 
 How it stays quiet (each rule has a test): recording is a synchronous write that never awaits, throws, fetches or calls a loader; a

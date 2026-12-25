@@ -37,9 +37,9 @@ export interface ContentClientConfig {
   /** Extra fetch options per request (the Next.js helper sets `next.revalidate` and tags). */
   fetchInit?: FetchInit;
   /**
-   * Anonymous SDK analytics: the manifest request carries os/app/dev/loc, and the entries you read are counted per type and
-   * language (`contentReads: false` stops that). No device id, no user id, no IP; batched at most once a minute. `false` turns
-   * all of it off. Preview reads are never counted. The workspace comes from `workspaceId` above.
+   * Anonymous SDK analytics, off by default. An object (`{}` is enough) turns them on: the manifest request carries
+   * os/app/dev/loc, and the entries you read are counted per type and language (`contentReads: false` stops that). No device
+   * id, no user id, no IP; batched at most once a minute. Preview reads are never counted. The workspace comes from `workspaceId` above.
    */
   analytics?: Omit<AnalyticsConfig, "workspaceId"> | false;
 }
@@ -124,7 +124,7 @@ export function createContentClient<M extends object = ContentModels>(
   }
 
   // Content reads are reported to the edge the content comes from (`cdnUrl`), never to production from a local or staging edge.
-  const analytics = resolveAnalytics(config.analytics === false ? false : onEdge({ ...config.analytics, workspaceId: config.workspaceId }, config.cdnUrl));
+  const analytics = resolveAnalytics(!config.analytics ? false : onEdge({ ...config.analytics, workspaceId: config.workspaceId }, config.cdnUrl));
   const reads = analytics?.forProject(config.projectId);
   const edge = createEdgeReader({
     platform: analytics?.platform,

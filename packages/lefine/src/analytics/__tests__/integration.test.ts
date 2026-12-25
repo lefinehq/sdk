@@ -78,6 +78,26 @@ describe("strings: createStrings with analytics", () => {
     expect(loads.map((l) => [l.cache, l.source])).toEqual([["miss", "network"], ["hit", "cache"]]);
   });
 
+  it("is off by default: with no `analytics` nothing is added to the manifest request, recorded or sent, also when the manifest names the workspace", async () => {
+    const e = edge({ workspaceId: "ws_named1" });
+    const strings = createStrings({ project: e.app, cdn: "https://cdn.test" });
+    const t = await strings.getStrings("tr", "nav");
+    expect(t("nope")).toBe("nav.nope");
+    await strings.analytics?.flush();
+    expect(strings.analytics).toBeNull();
+    expect((await strings.load("tr", ["nav"])).analytics).toBeUndefined();
+    expect(e.urls.find((u) => u.includes("manifest.json"))).not.toMatch(/[&?](os|app|dev|loc)=/);
+    expect(e.urls.every((u) => !u.includes("/v1/sdk/events"))).toBe(true);
+  });
+
+  it("`analytics: {}` turns it on, with the workspace the manifest names", async () => {
+    const e = edge({ workspaceId: "ws_named2" });
+    const strings = createStrings({ project: e.app, cdn: "https://cdn.test", analytics: {} });
+    (await strings.getStrings("tr", "nav"))("nope");
+    await strings.analytics!.flush();
+    expect(e.batches).toHaveLength(1);
+  });
+
   it("analytics:false adds nothing to the manifest request, records nothing and sends nothing", async () => {
     const e = edge();
     const strings = createStrings({ project: e.app, cdn: "https://cdn.test", analytics: false });
@@ -219,12 +239,16 @@ describe("content: createContentClient with analytics", () => {
     expect(seen.find((u) => u.includes("manifest.json"))).toContain("&os=ios%2F18&app=2.4.1&dev=phone&loc=pt-BR");
   });
 
-  it("analytics:false: nothing on the manifest request, nothing recorded", async () => {
+  it.each([["left out (the default)", undefined], ["false", false as const]])("analytics %s: nothing on the manifest request, nothing recorded", async (_name, analytics) => {
+    const { resolveAnalytics } = await import("../index.js");
+    const workspaceId = `ws_off${++n}`;
+    const hub = resolveAnalytics({ workspaceId, endpoint: `${CDN}/v1/sdk/events` })!;
     const seen: string[] = [];
     const fake = createFakeEdge();
-    const content = createContentClient({ ...PROJECT, cdnUrl: CDN, analytics: false, fetch: (input, init) => (seen.push(input), fake.fetch(input, init)) });
+    const content = createContentClient({ ...PROJECT, workspaceId, cdnUrl: CDN, analytics, fetch: (input, init) => (seen.push(input), fake.fetch(input.replace(workspaceId, PROJECT.workspaceId), init)) });
     await content.list("posts", { locale: "en" });
     expect(seen.find((u) => u.includes("manifest.json"))).not.toMatch(/[&?](os|app|dev|loc)=/);
+    expect(hub.pending).toBe(0);
   });
 });
 

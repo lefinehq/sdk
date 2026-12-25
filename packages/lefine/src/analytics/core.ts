@@ -441,12 +441,13 @@ export function createAnalytics(config: AnalyticsConfig, runtime: AnalyticsRunti
 const hubs = new Map<string, Analytics>();
 
 /**
- * The analytics of this config, or null when the app opted out (`analytics: false`). With a workspace id the hub is shared
- * by everything that names the same workspace; without one, an instance that only supplies the platform fields.
+ * The analytics of this config, or null when the app did not turn them on: off is the default, an object (`{}` is enough)
+ * turns them on. With a workspace id the hub is shared by everything that names the same workspace; without one, an
+ * instance that waits for the manifest to name it.
  */
 export function resolveAnalytics(config: AnalyticsConfig | false | undefined, runtime?: AnalyticsRuntime): Analytics | null {
-  if (config === false) return null;
-  const c = config ?? {};
+  if (!config) return null;
+  const c = config;
   // A custom runtime (a test, an own transport) gets its own instance.
   if (!c.workspaceId || runtime) return createAnalytics(c, runtime);
   const key = `${c.workspaceId}|${c.endpoint ?? ""}`;
