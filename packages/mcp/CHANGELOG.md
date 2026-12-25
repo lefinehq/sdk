@@ -1,5 +1,11 @@
 # @better-i18n/mcp
 
+## 0.21.4
+
+### Patch Changes
+
+- Safer start of other programs.
+
 ## 0.21.3
 
 ### Patch Changes
