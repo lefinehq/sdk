@@ -80,7 +80,7 @@ Downloads the published translations to JSON files. Each file is checked against
 ```sh
 lefine strings push
 ```
-Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace": { "key": "text" } }`), shows what would change, and asks before it applies. The file can also be YAML, XLIFF, Android XML or `.properties` (`--namespace` names it). `--file <path>` and `--locale <code>` pick another file or language. `--all [folder]` pushes every language file, source first. Add `--yes` to apply without asking. When the push would replace texts that are in Lefine, it says how many first (with `--json`: on stderr, and as `replaces` in the result); `--yes` goes on after that. `--no-overwrite` never replaces one: only new keys and empty texts are filled, and it says which ones it kept.
+Reads your source file (`<output>/<default locale>.json`, shaped `{ "namespace": { "key": "text" } }`), shows what would change, and asks before it applies. The file can also be YAML, XLIFF, Android XML or `.properties` (`--namespace` names it). `--file <path>` and `--locale <code>` pick another file or language. `--all [folder]` pushes every language file, source first. Each namespace is shown, asked and applied on its own; when something in the app changes in between, the push stops and says what went in. Add `--yes` to apply without asking. `--yes` does not replace a translation that is in Lefine: the push stops before it writes anything and exits 1. Then choose: `--no-overwrite` keeps every text Lefine has (only new keys and empty texts are filled, and it says which ones it kept), `--overwrite` lets your file win. A changed source text goes on with `--yes`; Lefine can keep it for a person's yes. What a push replaces is said first (with `--json`: on stderr, and as `replaces` in the result).
 
 ```sh
 lefine strings check
@@ -135,7 +135,7 @@ Writes the published texts to `lefine-snapshot.json` for `createLefine({ snapsho
 ```sh
 lefine import ./export --from crowdin
 ```
-Moves in from Crowdin, Lokalise, Phrase, Transifex or POEditor: their export (a file or folder of JSON, XLIFF or PO) with keys, translations and review state. `--from` is required. `--locale` sets the language of a file that does not say it, `--include-fuzzy` brings in fuzzy PO entries as reviewed, `--namespace` is for keys with no dot (default `common`), `--state reviewed|approved` is for formats with no review state. Add `--yes` to apply without asking. `--no-overwrite` keeps every text Lefine already has.
+Moves in from Crowdin, Lokalise, Phrase, Transifex or POEditor: their export (a file or folder of JSON, XLIFF or PO) with keys, translations and review state. `--from` is required. `--locale` sets the language of a file that does not say it, `--include-fuzzy` brings in fuzzy PO entries as reviewed, `--namespace` is for keys with no dot (default `common`), `--state reviewed|approved` is for formats with no review state. Add `--yes` to apply without asking. As with `strings push`, `--yes` stops at a translation it would replace: `--no-overwrite` keeps every text Lefine already has, `--overwrite` replaces them.
 
 ```sh
 lefine migrate ./src
@@ -225,13 +225,15 @@ The local MCP server itself (stdio). An AI app starts it; run by hand in a termi
 Do not run `lefine login` in CI. Create an access key in Settings, API keys, store it as a secret, and pass it as `LEFINE_TOKEN`. Anything that changes data needs `--yes` there, because nobody can answer a question.
 
 ```yaml
-- run: npx @lefine/cli strings push --yes
+- run: npx @lefine/cli strings push --yes --locale en # your app's source language
   env:
     LEFINE_TOKEN: ${{ secrets.LEFINE_TOKEN }}
 - run: npx @lefine/cli strings publish --yes
   env:
     LEFINE_TOKEN: ${{ secrets.LEFINE_TOKEN }}
 ```
+
+If CI also pushes translations (`--all`, or `--locale de`) and your files should win over what people write in Lefine, add `--overwrite`. Without it the job fails when a translation would be replaced, and says so.
 
 `LEFINE_TOKEN` wins over a saved key. Give the key only the access the job needs: read to check and pull, write to push, publish to publish.
 

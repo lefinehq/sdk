@@ -28,8 +28,9 @@ export function replacedBy(previews: ImportPreview[]): Replaced {
       if (total.byPeople !== undefined) total.byPeople += Number(p.replaces.byPeople) || 0;
       continue;
     }
-    if (p.changes.locales.length > 0) delete total.byPeople;
-    for (const l of p.changes.locales) {
+    const listed = p.changes?.locales ?? [];
+    if (listed.length > 0) delete total.byPeople;
+    for (const l of listed) {
       total.texts += l.items.filter((i) => i.before).length;
       if (l.truncated) total.atLeast = true;
     }
@@ -47,6 +48,31 @@ export function replaceWarning(r: Replaced, isSource: boolean): string | null {
   // A key's push does not replace a source text on its own: Lefine asks a person (older servers replace it at once).
   if (isSource) return `${n[0]!.toUpperCase()}${n.slice(1)} source ${one ? "text differs from the one" : "texts differ from the ones"} in Lefine${people}. The new one replaces it, or waits for a person's yes in Lefine. ${keep}`;
   return `This replaces ${n} ${one ? "text that is" : "texts that are"} in Lefine now${people}. ${keep}`;
+}
+
+/** The first texts a preview lists as written over, as `namespace.key`. */
+export const replacedKeys = (previews: ImportPreview[]): string[] =>
+  previews.flatMap((p) => (p.changes?.locales ?? []).flatMap((l) => l.items.filter((i) => i.before).map((i) => `${i.namespace}.${i.key}`)));
+
+/**
+ * What this one preview writes over, also when an older server lists only the first changes: then the texts are read.
+ * `atLeast` is left only for a file that is not JSON, which the CLI cannot compare itself.
+ */
+export async function replacedExactly(ops: OpClient, input: ImportFileInput, preview: ImportPreview): Promise<Replaced> {
+  const r = replacedBy([preview]);
+  if (!r.atLeast) return r;
+  // Every text that is written over is in `updated`.
+  if (!(Number(preview.tally.updated) > 0)) return { texts: 0 };
+  if (!isJson(input)) return r;
+  return { texts: Math.max(r.texts, without(JSON.parse(input.content) as Record<string, unknown>, await textsIn(ops, input)).kept.length) };
+}
+
+/** Why a push with only `--yes` stops at translations it would write over, and both ways on. */
+export function refusal(r: Replaced, keys: string[], isImport = false): string {
+  const named = keys.length > 0 ? ` (${keys.slice(0, 5).map(s).join(", ")}${r.texts > Math.min(5, keys.length) || r.atLeast ? ", ..." : ""})` : "";
+  const count = r.texts === 0 ? "can replace translations" : `would replace ${r.atLeast ? "at least " : ""}${r.texts} ${r.texts === 1 ? "translation" : "translations"}`;
+  const people = r.byPeople ? `, ${r.byPeople} of them written or approved by a person` : "";
+  return `This ${isImport ? "import" : "push"} ${count} that ${r.texts === 1 && !r.atLeast ? "is" : "are"} in Lefine now${named}${people}. --yes alone does not do that. To keep what Lefine has, add --no-overwrite. To replace it with your file, add --overwrite.`;
 }
 
 /** The app's keys of one namespace, each with its text in `locale` ("" when it has none), as this key's owner sees them. */

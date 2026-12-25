@@ -138,7 +138,8 @@ projectOptions(strings.command("push").description("Show what would change, then
   .option("--locale <code>", "The file's language (default: the source). Another language sets its translations")
   .option("--all [folder]", "Every language file in the folder (default: <output>): de.json or i18next's de/common.json. Source first")
   .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
-  .option("-y, --yes", "Apply without asking (required in CI)")
+  .option("--overwrite", "With --yes: also replace translations that are in Lefine. --yes alone stops at them")
+  .option("-y, --yes", "Apply without asking (required in CI). It does not replace a translation")
   .action((options) => stringsPushCommand(options));
 
 projectOptions(strings.command("check").description("Server checks (ICU, placeholders, markup) plus a scan of your code"))
@@ -226,7 +227,8 @@ projectOptions(
   .option("--namespace <name>", "Namespace for keys with no dot in them (default common)")
   .option("--state <state>", "For a format with no review state: reviewed (default) or approved (an export made with the tool's approved-only filter)")
   .option("--no-overwrite", "Never replace a text that is in Lefine: only new keys and empty texts are filled")
-  .option("-y, --yes", "Apply without asking (required in CI)")
+  .option("--overwrite", "With --yes: also replace translations that are in Lefine. --yes alone stops at them")
+  .option("-y, --yes", "Apply without asking (required in CI). It does not replace a translation")
   .action((path, options) => importCommand(path, options));
 
 program

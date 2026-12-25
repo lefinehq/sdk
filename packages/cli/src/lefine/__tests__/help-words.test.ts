@@ -51,6 +51,9 @@ describe("the help about approval", () => {
 
 describe("the help about texts that are there already", () => {
   test.each([["strings", "push"], ["import"]])("%s %s has --no-overwrite", (...command) => {
-    expect(help(...command.filter(Boolean))).toContain("--no-overwrite Never replace a text that is in Lefine");
+    const text = help(...command.filter(Boolean));
+    expect(text).toContain("--no-overwrite Never replace a text that is in Lefine");
+    expect(text).toContain("--overwrite With --yes: also replace translations");
+    expect(text).toContain("It does not replace a translation");
   });
 });

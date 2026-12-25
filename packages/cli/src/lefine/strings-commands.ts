@@ -19,7 +19,7 @@ import { fail, openInBrowser, out, type GlobalOptions } from "./auth-commands.js
 import { callWithApproval, LefineError, createOpClient, getMe, type OpClient } from "./client.js";
 import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { githubActionsAuth } from "./github-oidc.js";
-import { assertReplacesNothing, previewKeeping, replacedBy, replaceWarning, type Replaced } from "./keep-existing.js";
+import { previewKeeping, refusal, replacedBy, replacedExactly, replacedKeys, replaceWarning, type Replaced } from "./keep-existing.js";
 import { notLiveJson, notLiveLines } from "./not-live.js";
 import { rerunWith } from "./rerun.js";
 import { safeText } from "./safe-text.js";
@@ -29,7 +29,6 @@ import {
   releasesWithoutChanges,
   itemsOf,
   type AppSummary,
-  type ChangeItem,
   type CheckPage,
   type DeliveryChecks,
   type ImportFileInput,
@@ -133,10 +132,12 @@ export async function openSession(options: StringsOptions, target: Target): Prom
 
 export type Ask = (config: { message: string; default?: boolean }) => Promise<boolean>;
 
+const canAsk = (options: StringsOptions): boolean => Boolean(process.stdin.isTTY && process.stdout.isTTY && !options.json);
+
 /** Ask in a terminal; refuse in CI where nobody can answer. */
 export async function confirmOrExplain(question: string, options: StringsOptions, ask: Ask = confirm): Promise<boolean> {
   if (options.yes) return true;
-  if (!process.stdin.isTTY || !process.stdout.isTTY || options.json) {
+  if (!canAsk(options)) {
     throw new Error("This changes your workspace and needs confirmation. Run it again with --yes.");
   }
   return ask({ message: question, default: false });
@@ -216,7 +217,10 @@ export interface PushOptions extends StringsOptions, SourceFileOptions {
   namespace?: string;
   /** Push every language file in this folder (true: `<pull.output or ./locales>`), the source first. */
   all?: string | boolean;
-  /** False (`--no-overwrite`): a text Lefine has is never replaced; only new and empty ones are filled. */
+  /**
+   * False (`--no-overwrite`): a text Lefine has is never replaced; only new and empty ones are filled. True
+   * (`--overwrite`): translations are replaced without a person's yes in the terminal, which `--yes` alone does not do.
+   */
   overwrite?: boolean;
 }
 
@@ -238,12 +242,6 @@ function otherFormatInput(target: Target, options: PushOptions, appId: string): 
   const namespace = options.namespace ?? (named ? null : base);
   if (!namespace) throw new Error(`${fileName} is named for a language. Say which namespace it goes into: --namespace <name>.`);
   return { appId, locale, namespace, fileName, content: readFileSync(path, "utf-8") };
-}
-
-interface NamespacePlan {
-  namespace: string;
-  input: ImportFileInput;
-  preview: ImportPreview;
 }
 
 /** A namespace of which --no-overwrite left nothing to send: no call was made, so there is no digest. */
@@ -283,6 +281,7 @@ export async function stringsPushCommand(options: PushOptions, ask: Ask = confir
     if (options.all !== undefined) return await pushAll(target, session, options, ask);
     const other = otherFormatInput(target, options, session.appId);
     const source = other ? { locale: other.locale, messages: {} as RemoteTranslations, path: resolve(options.file!) } : readSource(target, options);
+    await refuseToReplace(session, [{ source, other }], options);
     const result = await pushOne(session, source, other, options, ask);
     out(options.json, { applied: result.applied, tally: result.tally, ...(result.replaces ? { replaces: result.replaces } : {}), ...(result.kept ? { kept: result.kept } : {}), ...(result.runs.length ? { runs: result.runs } : {}) }, () => {});
     if (result.bad.length > 0) process.exit(1);
@@ -359,8 +358,10 @@ async function pushAll(target: Target, session: Session, options: PushOptions, a
     console.log(yellow(`  Skipped ${skipped.map(s).join(", ")}: not a language of this app. Add one with \`lefine strings languages add <locale>\`.`));
   }
   const results: PushResult[] = [];
-  for (const file of order) {
-    const result = await pushOne(session, { ...file, locale: file === source ? sourceLocale : file.locale }, null, options, ask);
+  const sources = order.map((file) => ({ source: { ...file, locale: file === source ? sourceLocale : file.locale }, other: null }));
+  await refuseToReplace(session, sources, options);
+  for (const { source: file } of sources) {
+    const result = await pushOne(session, file, null, options, ask);
     results.push(result);
     if (result.bad.length > 0) break;
   }
@@ -373,138 +374,208 @@ async function pushAll(target: Target, session: Session, options: PushOptions, a
   if (bad) process.exit(1);
 }
 
-/** Preview one language file, show it, ask, apply. Prints its own lines; the caller prints the --json result. */
-export async function pushOne(session: Session, source: PushSource, other: ImportFileInput | null, options: PushOptions, ask: Ask, state?: "reviewed" | "approved"): Promise<PushResult> {
-  const isSource = canonicalLocale(source.locale).toLowerCase() === canonicalLocale(session.app.sourceLocale).toLowerCase();
-  // The import takes one namespace per call: top-level keys of a JSON file, or the whole of another format's file.
-  const plans: NamespacePlan[] = [];
-  const keeping = options.overwrite === false;
-  const kept: string[] = [];
-  let same = 0;
-  const plan = async (input: ImportFileInput): Promise<NamespacePlan> => {
-    if (!keeping) return { namespace: input.namespace, input, preview: await session.ops.callOp<ImportPreview>("strings.import.preview", input) };
-    const left = await previewKeeping(session.ops, input);
-    kept.push(...left.kept);
-    same += left.same;
-    return { namespace: input.namespace, input: left.input, preview: left.preview ?? NOTHING_LEFT };
-  };
-  if (other) plans.push(await plan(other));
+const isSourceLocale = (session: Session, locale: string) => canonicalLocale(locale).toLowerCase() === canonicalLocale(session.app.sourceLocale).toLowerCase();
+
+export interface PushFile {
+  source: PushSource;
+  /** A file the API reads as it is (YAML, XLIFF, ...). */
+  other: ImportFileInput | null;
+  /** `lefine import`: a target language keeps what was signed off in the other tool. */
+  state?: "reviewed" | "approved";
+}
+
+/** The import takes one namespace per call: top-level keys of a JSON file, or the whole of another format's file. */
+function importInputs(session: Session, { source, other, state }: PushFile): ImportFileInput[] {
+  const inputs = other ? [other] : [];
   for (const [namespace, value] of Object.entries(source.messages)) {
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`${path(source.path)}: "${namespace}" must be an object of keys (the file is { namespace: { key: text } }).`);
     }
-    const input: ImportFileInput = {
+    inputs.push({
       appId: session.appId,
       locale: source.locale,
       namespace,
       fileName: `${namespace}.json`,
       content: JSON.stringify(value),
-      // A target language moving in from another tool keeps what was signed off there (lefine import).
-      ...(state && !isSource ? { state } : {}),
-    };
-    plans.push(await plan(input));
+      ...(state && !isSourceLocale(session, source.locale) ? { state } : {}),
+    });
   }
+  return inputs;
+}
 
-  const total = { created: 0, updated: 0, skipped: same + kept.length, dropped: 0 };
-  for (const { preview } of plans) {
-    total.created += num(preview.tally.created);
-    total.updated += num(preview.tally.updated);
-    total.skipped += num(preview.tally.skipped);
-    total.dropped += num(preview.tally.dropped);
+/** An old i18n config can name another language than the app: then a source file goes in as a translation. */
+const readAs = (session: Session, locale: string, options: PushOptions, state?: string): string =>
+  options.locale || options.all !== undefined || state ? "" : ` The file was read as ${s(locale)}. Is it in ${s(session.app.sourceLocale)}, the app's source language? Then add --locale ${s(session.app.sourceLocale)}.`;
+
+/**
+ * With `--yes` nobody looks at the texts, so it does not write over a translation: it says so before anything is written,
+ * for all files of the command. `--overwrite` is the yes to that. The source language is left out: Lefine itself keeps a
+ * changed source text for a person, and CI pushes those. pushOne looks again at each preview it applies.
+ */
+export async function refuseToReplace(session: Session, files: PushFile[], options: PushOptions): Promise<void> {
+  if (!options.yes || options.overwrite !== undefined) return;
+  const inputs = files.map((f) => importInputs(session, f));
+  // One part: pushOne looks at it before it writes anything.
+  if (inputs.flat().length < 2) return;
+  const total: Replaced = { texts: 0, byPeople: 0 };
+  const previews: ImportPreview[] = [];
+  const locales = new Set<string>();
+  for (const [i, file] of files.entries()) {
+    if (isSourceLocale(session, file.source.locale)) continue;
+    for (const input of inputs[i]!) {
+      const preview = await session.ops.callOp<ImportPreview>("strings.import.preview", input);
+      const r = await replacedExactly(session.ops, input, preview);
+      if (r.texts === 0 && !r.atLeast) continue;
+      previews.push(preview);
+      locales.add(input.locale);
+      total.texts += r.texts;
+      if (r.atLeast) total.atLeast = true;
+      if (r.byPeople === undefined) delete total.byPeople;
+      else if (total.byPeople !== undefined) total.byPeople += r.byPeople;
+    }
   }
-  const nothing = total.created + total.updated === 0;
-  const replaces = replacedBy(plans.map((p) => p.preview));
-  const warning = nothing ? null : replaceWarning(replaces, isSource);
-  const result = (applied: boolean, runs: Run[] = []): PushResult => ({
+  if (previews.length === 0) return;
+  const [first] = files;
+  throw new Error(`Nothing was pushed. In ${[...locales].map(s).join(", ")}: ${refusal(total, replacedKeys(previews), Boolean(first?.state))}${readAs(session, [...locales][0]!, options, first?.state)}`);
+}
+
+/** Waits for an import Lefine still works on (a very big file goes to a queue). After ten minutes the run is given back as it is. */
+async function runEnd(session: Session, run: Run): Promise<Run> {
+  const until = Date.now() + 10 * 60_000;
+  while (run.status === "running" || run.status === "waiting") {
+    run = await session.ops.callOp<Run>("strings.runs.get", { appId: session.appId, runId: run.id });
+    if ((run.status !== "running" && run.status !== "waiting") || Date.now() > until) break;
+    await realSleep(2000);
+  }
+  return run;
+}
+
+/**
+ * One language file: each namespace is previewed, shown, asked and applied before the next one is looked at. An apply
+ * takes the digest of the preview that was shown and no other: every import makes older digests stale, and when anything
+ * in the app changed meanwhile the server refuses it (CONFLICT, nothing is written) and the push stops there.
+ * Prints its own lines; the caller prints the --json result.
+ */
+export async function pushOne(session: Session, source: PushSource, other: ImportFileInput | null, options: PushOptions, ask: Ask, state?: "reviewed" | "approved"): Promise<PushResult> {
+  const isSource = isSourceLocale(session, source.locale);
+  const inputs = importInputs(session, { source, other, state });
+  const kept: string[] = [];
+  const previews: ImportPreview[] = [];
+  const runs: Run[] = [];
+  const sent: string[] = [];
+  const total = { created: 0, updated: 0, skipped: 0, dropped: 0 };
+  let warned = false;
+  const result = (applied: boolean): PushResult => ({
     locale: source.locale,
     applied,
     tally: total,
-    ...(warning ? { replaces } : {}),
+    ...(warned ? { replaces: replacedBy(previews) } : {}),
     ...(kept.length > 0 ? { kept: { texts: kept.length, keys: kept.slice(0, 20) } } : {}),
     runs,
     bad: runs.filter((r) => r.status !== "succeeded"),
   });
+  const where = (from: number) => {
+    const left = inputs.slice(from).map((i) => i.namespace);
+    return `${sent.length > 0 ? ` Pushed before it: ${sent.map(s).join(", ")}.` : ""}${left.length > 0 ? ` Not tried: ${left.map(s).join(", ")}.` : ""}`;
+  };
 
   if (!options.json) {
     console.log();
     console.log(`  ${bold(s(appLabel(session)))} ${isSource ? "" : `${bold(s(source.locale))} `}${dim(`from ${s(source.path)}`)}`);
-    const sample: ChangeItem[] = [];
-    for (const { namespace, preview } of plans) {
-      const t = preview.tally;
-      console.log(
-        `    ${cyan(s(namespace))}${preview.newNamespace ? dim(" (new)") : ""}: ${green(`${num(t.created)} new`)}, ${yellow(`${num(t.updated)} changed`)}, ${dim(`${num(t.skipped)} same`)}${num(t.dropped) ? `, ${red(`${num(t.dropped)} dropped`)}` : ""}`,
-      );
-      for (const d of preview.dropped.slice(0, 5)) console.log(`      ${red("-")} ${s(d.key)}: ${s(d.reason)}`);
-      if (preview.alreadyImported) console.log(dim(`      This exact file was already imported at ${s(preview.alreadyImported.at)}.`));
-      for (const l of preview.changes.locales) if (l.locale === source.locale) sample.push(...l.items);
-    }
-    for (const item of sample.slice(0, 5)) {
-      console.log(`    ${cyan(s(`${item.namespace}.${item.key}`))} ${dim(s(item.kind))}`);
-      if (item.before !== null) console.log(`      ${red("-")} ${s(item.before)}`);
-      if (item.after !== null) console.log(`      ${green("+")} ${s(item.after)}`);
-    }
-    if (sample.length > 5) console.log(dim(`    ...and ${sample.length - 5} more`));
-    // A language file makes the keys it names, like the source does, but they have no source text yet.
-    if (!isSource && total.created > 0) {
-      console.log(yellow(`  ${plural(total.created, "key")} in this file ${total.created === 1 ? "is" : "are"} not in Lefine yet: ${total.created === 1 ? "it" : "they"} would be added with only the ${s(source.locale)} text.`));
-    }
-    console.log(
-      nothing
-        ? `  Nothing to push. Lefine already has ${kept.length > 0 ? "a text for each of these keys" : "these texts"}.`
-        : `  Total: ${plural(total.created, "new text")}, ${plural(total.updated, "changed text")}${isSource ? "" : ` in ${s(source.locale)}`}.`,
-    );
-    if (kept.length > 0) {
-      console.log(`  Kept ${plural(kept.length, "text that is", "texts that are")} in Lefine already: ${kept.slice(0, 5).map(s).join(", ")}${kept.length > 5 ? ` and ${kept.length - 5} more` : ""}.`);
-    }
-    if (warning) console.log(yellow(`  ${warning}`));
-    console.log();
-  } else if (warning) {
-    console.error(warning);
   }
-
-  if (nothing) return result(false);
-
-  if (!(await confirmOrExplain(isSource ? "Apply these changes?" : `Apply the ${s(source.locale)} changes?`, options, ask))) {
-    if (!options.json) console.log("  Cancelled. Nothing was changed.");
-    return result(false);
-  }
-
-  // What was shown is what is applied. The server takes one namespace per apply, and each apply
-  // moves the app's marker, so the digests of the other previews go stale. Before each apply we
-  // preview that namespace again: if the plan is still the one shown, it is applied with the fresh
-  // digest; if anything in it changed, we stop (a stale digest is a CONFLICT and writes nothing).
-  const runs: Run[] = [];
-  for (const { namespace, input, preview } of plans) {
-    if (preview.tally.created + preview.tally.updated === 0) continue;
-    const fresh = runs.length === 0 ? preview : await session.ops.callOp<ImportPreview>("strings.import.preview", input);
-    if (!samePlan(preview, fresh)) {
-      throw new Error(
-        `"${s(namespace)}" changed in Lefine while pushing, so it was not applied. ${plural(runs.length, "namespace")} before it were pushed. Run push again to see what is left.`,
-      );
+  for (const [i, whole] of inputs.entries()) {
+    let input = whole;
+    let preview: ImportPreview;
+    let left: string[] = [];
+    if (options.overwrite === false) {
+      const rest = await previewKeeping(session.ops, whole);
+      left = rest.kept;
+      kept.push(...left);
+      total.skipped += rest.same + left.length;
+      [input, preview] = [rest.input, rest.preview ?? NOTHING_LEFT];
+    } else preview = await session.ops.callOp<ImportPreview>("strings.import.preview", whole);
+    previews.push(preview);
+    for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += num(preview.tally[k]);
+    const nothing = num(preview.tally.created) + num(preview.tally.updated) === 0;
+    const warning = nothing ? null : replaceWarning(replacedBy([preview]), isSource);
+    if (warning) warned = true;
+    if (!options.json) show(whole.namespace, preview, source.locale, isSource, left);
+    if (warning) {
+      if (options.json) console.error(warning);
+      else console.log(yellow(`  ${warning}`));
     }
-    if (keeping && fresh !== preview) await assertReplacesNothing(session.ops, input, fresh);
-    const { run } = await session.ops.callOp<RunOutput>("strings.import.apply", { ...input, digest: fresh.digest });
+    if (nothing) continue;
+
+    if (!isSource && options.overwrite === undefined && (options.yes || !canAsk(options))) {
+      const r = await replacedExactly(session.ops, input, preview);
+      if (r.texts > 0 || r.atLeast) {
+        throw new Error(`${sent.length === 0 ? "Nothing was pushed." : `"${s(whole.namespace)}" (${s(source.locale)}) was not pushed.${where(i + 1)}`} ${refusal(r, replacedKeys([preview]), Boolean(state))}${readAs(session, source.locale, options, state)}`);
+      }
+    }
+    const part = inputs.length > 1 ? ` to ${s(whole.namespace)} (${i + 1} of ${inputs.length})` : "";
+    if (!(await confirmOrExplain(isSource ? `Apply these changes${part}?` : `Apply the ${s(source.locale)} changes${part}?`, options, ask))) {
+      if (!options.json) console.log(sent.length === 0 ? "  Cancelled. Nothing was changed." : `  Cancelled.${where(inputs.length)}`);
+      return result(false);
+    }
+
+    let run: Run;
+    try {
+      run = (await session.ops.callOp<RunOutput>("strings.import.apply", { ...input, digest: preview.digest })).run;
+    } catch (err) {
+      if (!(err instanceof LefineError)) throw err;
+      const name = `"${s(whole.namespace)}" (${s(source.locale)}) was not pushed`;
+      if (err.code === "CONFLICT") throw new LefineError("CONFLICT", `${name}, because what was shown is not what is in Lefine now.${where(i + 1)}`);
+      if (sent.length > 0 && !options.json) console.error(yellow(`  ${name}.${where(i + 1)}`));
+      throw err;
+    }
+    run = await runEnd(session, run);
     runs.push(run);
-  }
-  const done = result(true, runs);
-  if (!options.json) {
-    if (done.bad.length === 0) console.log(`  ${green("✓")} Pushed ${plural(total.created + total.updated, "text")}${isSource ? "" : ` in ${s(source.locale)}`}.`);
-    else {
-      console.log(red(`  ${plural(done.bad.length, "namespace")} did not finish cleanly:`));
-      for (const r of done.bad) for (const step of r.steps) console.log(`    ${s(step.name)}: ${s(step.status)} ${dim(s(step.detail))}`);
-      if (done.bad[0]?.failure) console.log(red(`  ${s(done.bad[0].failure.reason)} ${s(done.bad[0].failure.fixAction)}`));
+    // "partial" goes on: a changed source text that waits for a person's yes does not hold up the other namespaces.
+    if (run.status !== "succeeded" && run.status !== "partial") {
+      if (!options.json && i + 1 < inputs.length) console.log(yellow(`  "${s(whole.namespace)}" did not go in.${where(i + 1)}`));
+      break;
     }
+    sent.push(whole.namespace);
   }
-  done.applied = done.bad.length === 0;
+
+  const done = result(false);
+  done.applied = runs.length > 0 && done.bad.length === 0;
+  if (options.json) return done;
+  console.log();
+  if (runs.length === 0) console.log(`  Nothing to push. Lefine already has ${kept.length > 0 ? "a text for each of these keys" : "these texts"}.`);
+  else if (done.bad.length === 0) console.log(`  ${green("✓")} Pushed ${plural(total.created + total.updated, "text")}${isSource ? "" : ` in ${s(source.locale)}`}.`);
+  else {
+    console.log(red(`  ${plural(done.bad.length, "namespace")} did not finish cleanly:`));
+    for (const r of done.bad) for (const step of r.steps) console.log(`    ${s(step.name)}: ${s(step.status)} ${dim(s(step.detail))}`);
+    if (done.bad[0]?.failure) console.log(red(`  ${s(done.bad[0].failure.reason)} ${s(done.bad[0].failure.fixAction)}`));
+  }
   return done;
 }
 
 const path = (p: string) => s(p);
 
-/** The same changes as shown, ignoring the digest (it also covers the app's marker, which every apply moves). */
-export function samePlan(shown: ImportPreview, fresh: ImportPreview): boolean {
-  const content = (p: ImportPreview) => JSON.stringify([p.tally, p.dropped, p.newNamespace, p.changes]);
-  return content(shown) === content(fresh);
+/** What one namespace's preview would change, for a person to read. */
+function show(namespace: string, preview: ImportPreview, locale: string, isSource: boolean, kept: string[]): void {
+  const t = preview.tally;
+  console.log(
+    `    ${cyan(s(namespace))}${preview.newNamespace ? dim(" (new)") : ""}: ${green(`${num(t.created)} new`)}, ${yellow(`${num(t.updated)} changed`)}, ${dim(`${num(t.skipped)} same`)}${num(t.dropped) ? `, ${red(`${num(t.dropped)} dropped`)}` : ""}`,
+  );
+  for (const d of preview.dropped.slice(0, 5)) console.log(`      ${red("-")} ${s(d.key)}: ${s(d.reason)}`);
+  if (preview.alreadyImported) console.log(dim(`      This exact file was already imported at ${s(preview.alreadyImported.at)}.`));
+  const sample = preview.changes.locales.filter((l) => l.locale === locale).flatMap((l) => l.items);
+  for (const item of sample.slice(0, 5)) {
+    console.log(`      ${cyan(s(`${item.namespace}.${item.key}`))} ${dim(s(item.kind))}`);
+    if (item.before !== null) console.log(`        ${red("-")} ${s(item.before)}`);
+    if (item.after !== null) console.log(`        ${green("+")} ${s(item.after)}`);
+  }
+  if (sample.length > 5) console.log(dim(`      ...and ${sample.length - 5} more`));
+  // A language file makes the keys it names, like the source does, but they have no source text yet.
+  if (!isSource && num(t.created) > 0) {
+    console.log(yellow(`  ${plural(num(t.created), "key")} in this file ${num(t.created) === 1 ? "is" : "are"} not in Lefine yet: ${num(t.created) === 1 ? "it" : "they"} would be added with only the ${s(locale)} text.`));
+  }
+  if (kept.length > 0) {
+    console.log(`  Kept ${plural(kept.length, "text that is", "texts that are")} in Lefine already: ${kept.slice(0, 5).map(s).join(", ")}${kept.length > 5 ? ` and ${kept.length - 5} more` : ""}.`);
+  }
 }
 
 // ── check ──────────────────────────────────────────────────────────────

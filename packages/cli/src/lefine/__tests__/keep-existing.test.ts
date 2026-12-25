@@ -25,12 +25,14 @@ let after: (name: string, nth: number) => void;
 let counts: boolean;
 /** The most changes a preview lists. */
 let cap: number;
+/** An apply answers while the run is still going, as for a very big file. */
+let slow: boolean;
 
 function flat(node: any, path = ""): Array<[string, string]> {
   return Object.entries(node).flatMap(([k, v]) => (v && typeof v === "object" ? flat(v, path ? `${path}.${k}` : k) : [[path ? `${path}.${k}` : k, v as string] as [string, string]]));
 }
 
-function preview(input: any) {
+function preview(input: any, most = cap) {
   const yaml = input.fileName.endsWith(".yaml");
   const entries = yaml ? input.content.trim().split("\n").map((l: string) => l.split(": ")) : flat(JSON.parse(input.content));
   const rows = entries.map(([key, text]: [string, string]) => ({ key, text, known: texts[`${input.namespace}.${key}`], before: texts[`${input.namespace}.${key}`]?.[input.locale] ?? null }));
@@ -46,7 +48,7 @@ function preview(input: any) {
     newNamespace: false,
     alreadyImported: null,
     ...(counts ? { replaces: { texts: replaced.length, byPeople: Math.min(1, replaced.length) } } : {}),
-    changes: { locales: items.length ? [{ locale: input.locale, added: 0, edited: 0, removed: 0, items: items.slice(0, cap), truncated: items.length > cap }] : [] },
+    changes: { locales: items.length ? [{ locale: input.locale, added: 0, edited: 0, removed: 0, items: items.slice(0, most), truncated: items.length > most }] : [] },
   };
 }
 
@@ -56,7 +58,7 @@ beforeEach(() => {
   process.env.LEFINE_HOME = join(dir, "home");
   process.env.LEFINE_TOKEN = "lfn_test_token_value";
   process.env.LEFINE_API_URL = "http://api.test";
-  [out, err, calls, texts, marker, after, counts, cap] = [[], [], [], {}, 1, () => {}, true, 200];
+  [out, err, calls, texts, marker, after, counts, cap, slow] = [[], [], [], {}, 1, () => {}, true, 200, false];
   console.log = (...a: unknown[]) => void out.push(a.join(" "));
   console.error = (...a: unknown[]) => void err.push(a.join(" "));
   process.exit = ((code?: number) => {
@@ -80,10 +82,11 @@ beforeEach(() => {
       }
       if (name === "strings.import.apply") {
         if (input.digest !== `d${marker}`.padEnd(64, "0")) return null;
-        for (const i of preview(input).changes.locales[0]?.items ?? []) (texts[`${i.namespace}.${i.key}`] ??= {})[input.locale] = i.after;
+        for (const i of preview(input, Infinity).changes.locales[0]?.items ?? []) (texts[`${i.namespace}.${i.key}`] ??= {})[input.locale] = i.after;
         marker++;
-        return { run: { id: "run_1", status: "succeeded", steps: [], counts: {}, tally: {} }, replayed: false };
+        return { run: { id: "run_1", status: slow ? "running" : "succeeded", steps: [], counts: {}, tally: {} }, replayed: false };
       }
+      if (name === "strings.runs.get") return { id: input.runId, status: "succeeded", steps: [], counts: {}, tally: {} };
       throw new Error(name);
     };
     const data = answer();
@@ -154,13 +157,14 @@ for (const server of ["counts what a file replaces", "is older and does not coun
       expect(texts["common.hello"]!.de).toBe("Moin");
     });
 
-    it("a second namespace is looked at again before it is sent", async () => {
+    it("a text a person saves before its namespace has its turn is kept", async () => {
       texts = { "a.x": { en: "X" }, "b.y": { en: "Y" } };
       file("de", { a: { x: "Ix" }, b: { y: "Ypsilon" } });
       after = (name) => void (name === "strings.import.apply" && person("b.y", "Von Hand"));
-      await expect(push({ overwrite: false })).rejects.toThrow("exit:1");
+      await push({ overwrite: false });
       expect(applied().map((i) => i.namespace)).toEqual(["a"]);
       expect(texts["b.y"]!.de).toBe("Von Hand");
+      expect(out.join("\n")).toContain("Kept 1 text that is in Lefine already: b.y");
     });
   });
 }
@@ -213,8 +217,8 @@ describe("the warning before texts are replaced", () => {
     file("de", { common: { hello: "Hallo", bye: "Tschüss" } });
   });
 
-  it("says how many, how many by a person, and how to keep them; the push still goes on with --yes", async () => {
-    await push();
+  it("says how many, how many by a person, and how to keep them, before it replaces them", async () => {
+    await push({ overwrite: true });
     const text = out.join("\n");
     expect(text).toContain("This replaces 1 text that is in Lefine now, 1 of them written or approved by a person.");
     expect(text).toContain("--no-overwrite");
@@ -229,18 +233,18 @@ describe("the warning before texts are replaced", () => {
   });
 
   it("--json: the warning is on stderr, the count in the result, stdout one JSON object", async () => {
-    await push({ json: true });
+    await push({ json: true, overwrite: true });
     expect(err.join("\n")).toContain("This replaces 1 text");
     expect(JSON.parse(out.join("\n"))).toMatchObject({ applied: true, replaces: { texts: 1, byPeople: 1 } });
   });
 
   it("an older server: counted from the changes it lists, and 'at least' when the list is cut", async () => {
     counts = false;
-    await push();
+    await push({ overwrite: true });
     expect(out.join("\n")).toContain("This replaces 1 text that is in Lefine now. ");
     texts = { "common.hello": { de: "Moin" }, "common.bye": { de: "Ade" } };
     [cap, out] = [1, []];
-    await push();
+    await push({ overwrite: true });
     expect(out.join("\n")).toContain("This replaces at least 1 text that is in Lefine now. ");
   });
 
@@ -255,5 +259,120 @@ describe("the warning before texts are replaced", () => {
     file("de", { common: { bye: "Tschüss" } });
     await push();
     expect(out.join("\n")).not.toContain("replaces");
+  });
+});
+
+describe("--yes does not replace a translation", () => {
+  const refused = () => [...out, ...err].join("\n");
+
+  for (const server of ["counts what a file replaces", "is older and does not count"]) {
+    it(`refuses before anything is written and names both ways on; a server that ${server}`, async () => {
+      counts = server.startsWith("counts");
+      texts = { "a.x": { en: "X" }, "b.y": { en: "Y", de: "Von Hand" } };
+      file("de", { a: { x: "Ix" }, b: { y: "Ypsilon" } });
+      await expect(push()).rejects.toThrow("exit:1");
+      // "a" replaces nothing, and it is not sent either: all or nothing.
+      expect(applied()).toEqual([]);
+      expect(refused()).toContain("Nothing was pushed");
+      expect(refused()).toContain("b.y");
+      expect(refused()).toContain("--no-overwrite");
+      expect(refused()).toContain("add --overwrite");
+      await push({ overwrite: true });
+      expect(texts["b.y"]!.de).toBe("Ypsilon");
+    });
+  }
+
+  it("--json: the refusal is one JSON object", async () => {
+    texts = { "common.hello": { de: "Moin" } };
+    file("de", { common: { hello: "Hallo" } });
+    await expect(push({ json: true })).rejects.toThrow("exit:1");
+    expect(JSON.parse(out.join("\n"))).toMatchObject({ ok: false });
+    expect(out.join("\n")).toContain("--overwrite");
+    expect(applied()).toEqual([]);
+  });
+
+  it("new and empty texts still go in, also when an older server lists only a part of them", async () => {
+    [counts, cap] = [false, 1];
+    texts = { "common.a": { en: "A" }, "common.b": { en: "B" } };
+    file("de", { common: { a: "Ah", b: "Be", c: "Ce" } });
+    await push();
+    expect(texts["common.b"]!.de).toBe("Be");
+  });
+
+  it("an older server's cut list does not hide a text that would be replaced", async () => {
+    [counts, cap] = [false, 1];
+    texts = { "common.a": { en: "A" }, "common.z": { de: "Von Hand" } };
+    file("de", { common: { a: "Ah", b: "Be", z: "Zett" } });
+    await expect(push()).rejects.toThrow("exit:1");
+    expect(texts["common.z"]!.de).toBe("Von Hand");
+  });
+
+  it("the source language goes on as before: CI pushes changed source texts with --yes", async () => {
+    texts = { "common.hello": { en: "Hello" }, "nav.home": { en: "Home" } };
+    file("en", { common: { hello: "Hi" }, nav: { home: "Start" } });
+    await push({ locale: "en" });
+    expect(applied().map((i) => i.namespace)).toEqual(["common", "nav"]);
+    expect(out.join("\n")).toContain("Pushed 2 texts");
+  });
+
+  it("says so when the file was read as another language than the source, because an old config says so", async () => {
+    writeFileSync(join(dir, "i18n.config.ts"), 'export const i18n = { project: "acme/web", defaultLocale: "de" };');
+    texts = { "common.hello": { en: "Hello", de: "Moin" } };
+    file("de", { common: { hello: "Hello" } });
+    await expect(push({ locale: undefined })).rejects.toThrow("exit:1");
+    expect(refused()).toContain("--locale en");
+    expect(texts["common.hello"]!.de).toBe("Moin");
+  });
+
+  it("--all: a translation that would be replaced stops the push before the source goes in", async () => {
+    texts = { "common.hello": { en: "Hello", de: "Moin" } };
+    file("en", { common: { hello: "Hello", bye: "Bye" } });
+    file("de", { common: { hello: "Hallo" } });
+    await expect(push({ locale: undefined, all: true })).rejects.toThrow("exit:1");
+    expect(applied()).toEqual([]);
+    expect(refused()).toContain("Nothing was pushed");
+  });
+
+  it("lefine import is the same", async () => {
+    texts = { "common.hello": { de: "Moin" } };
+    writeFileSync(join(dir, "de.json"), JSON.stringify({ common: { hello: "Hallo", bye: "Tschüss" } }));
+    const move = (extra: object = {}) => importCommand(join(dir, "de.json"), { from: "crowdin", locale: "de", project: "app_web1", dir, yes: true, ...extra });
+    await expect(move()).rejects.toThrow("exit:1");
+    expect(texts["common.hello"]!.de).toBe("Moin");
+    expect(refused()).toContain("--overwrite");
+    await move({ overwrite: true });
+    expect(texts["common.hello"]!.de).toBe("Hallo");
+  });
+});
+
+describe("a push applies only the preview it showed", () => {
+  it("looks at one namespace at a time, right before it is sent, and never twice", async () => {
+    file("en", { a: { x: "X" }, b: { y: "Y" } });
+    await push({ locale: "en" });
+    const seen = calls.filter((c) => c.name.startsWith("strings.import.")).map((c) => `${c.name.slice(15)} ${c.input.namespace}`);
+    expect(seen).toEqual(["preview a", "apply a", "preview b", "apply b"]);
+  });
+
+  it("a change in Lefine after the preview stops the push: no new preview, and it says what went in", async () => {
+    texts = { "b.y": { en: "Y" } };
+    file("de", { a: { x: "Ix" }, b: { y: "Ypsilon" }, c: { z: "Zett" } });
+    // The person saves right after b was shown.
+    after = (name) => void (name === "strings.import.preview" && applied().length === 1 && person("b.y", "Von Hand"));
+    await expect(push({ overwrite: true })).rejects.toThrow("exit:1");
+    expect(calls.at(-1)).toMatchObject({ name: "strings.import.apply", input: { namespace: "b" } });
+    expect(texts["b.y"]!.de).toBe("Von Hand");
+    expect(texts["c.z"]).toBeUndefined();
+    const said = err.join("\n");
+    expect(said).toContain('"b" (de) was not pushed');
+    expect(said).toContain("Pushed before it: a.");
+  });
+
+  it("a big part that Lefine is still working on is waited for before the next one is looked at", async () => {
+    file("en", { a: { x: "X" }, b: { y: "Y" } });
+    slow = true;
+    await push({ locale: "en" });
+    const seen = calls.slice(1).map((c) => c.name.replace("strings.", ""));
+    expect(seen).toEqual(["import.preview", "import.apply", "runs.get", "import.preview", "import.apply", "runs.get"]);
+    expect(out.join("\n")).toContain("Pushed 2 texts");
   });
 });

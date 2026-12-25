@@ -11,7 +11,7 @@ import { confirm } from "@inquirer/prompts";
 import { dim, yellow } from "../utils/colors.js";
 import { fail, out } from "./auth-commands.js";
 import { safeText as s } from "./safe-text.js";
-import { canonicalLocale, openSession, pushOne, resolveTarget, type Ask, type PushResult, type StringsOptions } from "./strings-commands.js";
+import { canonicalLocale, openSession, pushOne, refuseToReplace, resolveTarget, type Ask, type PushResult, type StringsOptions } from "./strings-commands.js";
 import { type ExportFile, ExportError, type ImportState, readExport, TOOLS, type Tool } from "./tms-import.js";
 
 export interface ImportOptions extends StringsOptions {
@@ -24,7 +24,7 @@ export interface ImportOptions extends StringsOptions {
   locale?: string;
   /** PO entries marked fuzzy come in as reviewed instead of being left out. */
   includeFuzzy?: boolean;
-  /** False (`--no-overwrite`): a text Lefine has is never replaced. */
+  /** False (`--no-overwrite`): a text Lefine has is never replaced. True (`--overwrite`): also with `--yes`. */
   overwrite?: boolean;
 }
 
@@ -138,16 +138,19 @@ export async function importCommand(path: string, options: ImportOptions, ask: A
     }
 
     const results: Array<PushResult & { state: ImportState }> = [];
-    for (const entry of plan) {
-      for (const state of ["approved", "reviewed"] as const) {
+    const parts = plan.flatMap((entry) =>
+      (["approved", "reviewed"] as const).flatMap((state) => {
         const texts = entry.byState.get(state);
-        if (!texts || texts.size === 0) continue;
+        if (!texts || texts.size === 0) return [];
         const label = entry.locale === appSource ? `${entry.files.join(", ")}` : `${entry.files.join(", ")} (${state})`;
-        const result = await pushOne(session, { locale: entry.locale, messages: byNamespace(texts) as never, path: label }, null, options, ask, state);
-        results.push({ ...result, state });
-        if (result.bad.length > 0) break;
-      }
-      if (results.some((r) => r.bad.length > 0)) break;
+        return [{ source: { locale: entry.locale, messages: byNamespace(texts) as never, path: label }, other: null, state }];
+      }),
+    );
+    await refuseToReplace(session, parts, options);
+    for (const { source, state } of parts) {
+      const result = await pushOne(session, source, null, options, ask, state);
+      results.push({ ...result, state });
+      if (result.bad.length > 0) break;
     }
     const bad = results.some((r) => r.bad.length > 0);
     out(options.json, { applied: !bad && results.some((r) => r.applied), languages: results.map(({ bad: _, ...r }) => r), skipped, mapped: notes, leftOut: report }, () => {});

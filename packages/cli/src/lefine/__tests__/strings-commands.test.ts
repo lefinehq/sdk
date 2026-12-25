@@ -212,32 +212,47 @@ describe("lefine strings push", () => {
     expect(calls.find((c) => c.name === "strings.import.preview")!.body.input).toMatchObject({ namespace: "strings", fileName: "strings.xml" });
   });
 
-  it("with several namespaces previews each again before its apply and uses the fresh digest", async () => {
+  it("with several namespaces shows and applies one at a time, each with the digest that was shown", async () => {
     writeFileSync(join(dir, "locales", "en.json"), JSON.stringify({ common: { hello: "Hello" }, aboutPage: { hello: "Hello" } }));
-    const FRESH = "b".repeat(64);
-    // The first apply moves the app's marker, so the second namespace's first digest is stale.
     opsServer({
-      "strings.import.preview": (_input, n) => ({ ...PREVIEW, digest: n <= 2 ? DIGEST : FRESH }),
-      "strings.import.apply": (input) => (input.digest === DIGEST || input.digest === FRESH ? RUN("succeeded") : { error: { code: "CONFLICT" } }),
+      "strings.import.preview": (_input, n) => ({ ...PREVIEW, digest: String(n).repeat(64) }),
+      "strings.import.apply": () => RUN("succeeded"),
     });
     await stringsPushCommand({ ...target(), yes: true });
-    expect(ops(calls)).toEqual(["strings.import.preview", "strings.import.preview", "strings.import.apply", "strings.import.preview", "strings.import.apply"]);
+    expect(ops(calls)).toEqual(["strings.import.preview", "strings.import.apply", "strings.import.preview", "strings.import.apply"]);
     const applies = calls.filter((c) => c.name === "strings.import.apply");
     expect(applies.map((c) => [c.body.input.namespace, c.body.input.digest])).toEqual([
-      ["common", DIGEST],
-      ["aboutPage", FRESH],
+      ["common", "1".repeat(64)],
+      ["aboutPage", "2".repeat(64)],
     ]);
   });
 
-  it("stops before a namespace whose changes differ from what was shown", async () => {
+  it("asks for each namespace, and a no stops there and says what went in", async () => {
+    writeFileSync(join(dir, "locales", "en.json"), JSON.stringify({ common: { hello: "Hello" }, aboutPage: { hello: "Hello" }, nav: { hello: "Hello" } }));
+    (process.stdin as { isTTY?: boolean }).isTTY = true;
+    const stdoutTty = process.stdout.isTTY;
+    (process.stdout as { isTTY?: boolean }).isTTY = true;
+    try {
+      opsServer({ "strings.import.preview": () => PREVIEW, "strings.import.apply": () => RUN("succeeded") });
+      const asked: string[] = [];
+      await stringsPushCommand({ ...target() }, async ({ message }) => asked.push(message) === 1);
+      expect(asked).toEqual(["Apply these changes to common (1 of 3)?", "Apply these changes to aboutPage (2 of 3)?"]);
+      expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => c.body.input.namespace)).toEqual(["common"]);
+      expect(logs.join("\n")).toContain("Cancelled. Pushed before it: common.");
+    } finally {
+      (process.stdout as { isTTY?: boolean }).isTTY = stdoutTty;
+    }
+  });
+
+  it("a run that failed stops the namespaces after it; one that waits for a person does not", async () => {
     writeFileSync(join(dir, "locales", "en.json"), JSON.stringify({ common: { hello: "Hello" }, aboutPage: { hello: "Hello" } }));
-    opsServer({
-      "strings.import.preview": (_input, n) => (n <= 2 ? PREVIEW : { ...PREVIEW, tally: { created: 0, updated: 1, skipped: 0, dropped: 0 } }),
-      "strings.import.apply": () => RUN("succeeded"),
-    });
-    await expect(stringsPushCommand({ ...target(), yes: true })).rejects.toThrow("exit:1");
-    expect(calls.filter((c) => c.name === "strings.import.apply").map((c) => c.body.input.namespace)).toEqual(["common"]);
-    expect(logs.join("\n")).toContain("aboutPage");
+    for (const [status, sent] of [["failed", 1], ["partial", 2]] as const) {
+      calls.length = 0;
+      opsServer({ "strings.import.preview": () => PREVIEW, "strings.import.apply": () => RUN(status) });
+      await expect(stringsPushCommand({ ...target(), yes: true })).rejects.toThrow("exit:1");
+      expect(calls.filter((c) => c.name === "strings.import.apply")).toHaveLength(sent);
+    }
+    expect(logs.join("\n")).toContain("Not tried: aboutPage.");
   });
 
   it("sends the canonical tag (zh-Hans) and reads the lower-case file (zh-hans.json)", async () => {

@@ -24,7 +24,7 @@ import { readInside, resolveInside } from "./mcp-paths.js";
 import { resolveStringsApp } from "./mcp-project.js";
 import { type LocalCtx, type ToolArgs, type ToolResult, cell, errResult, okResult, strArg } from "./mcp-result.js";
 import { safeText } from "./safe-text.js";
-import { canonicalLocale, samePlan } from "./strings-commands.js";
+import { canonicalLocale } from "./strings-commands.js";
 import { isLocaleName, readExport } from "./tms-import.js";
 import type { ImportFileInput, ImportPreview } from "./types.js";
 
@@ -174,6 +174,12 @@ export function planCode(items: Array<{ input: ImportFileInput; preview: ImportP
     .update(JSON.stringify(items.map((i) => [i.input.locale, i.input.namespace, i.input.fileName, i.preview.digest])))
     .digest("hex")
     .slice(0, 16);
+}
+
+/** The same changes as shown, ignoring the digest (it also covers the app's marker, which every apply moves). */
+export function samePlan(shown: ImportPreview, fresh: ImportPreview): boolean {
+  const content = (p: ImportPreview) => JSON.stringify([p.tally, p.dropped, p.newNamespace, p.replaces, p.changes]);
+  return content(shown) === content(fresh);
 }
 
 /** What state the imported texts are in: the server saves the source language approved and any other language as reviewed (strings/imports.ts). */
