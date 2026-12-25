@@ -257,18 +257,19 @@ describe("lefine strings push", () => {
     expect(calls.find((c) => c.name === "strings.import.preview")!.body.input).toMatchObject({ namespace: "strings", fileName: "strings.xml" });
   });
 
-  it("with several namespaces shows and applies one at a time, each with the digest that was shown", async () => {
+  it("a server that takes one namespace per import: shows and applies one at a time, each with the digest that was shown", async () => {
     writeFileSync(join(dir, "locales", "en.json"), JSON.stringify({ common: { hello: "Hello" }, aboutPage: { hello: "Hello" } }));
     opsServer({
       "strings.import.preview": (_input, n) => ({ ...PREVIEW, digest: String(n).repeat(64) }),
       "strings.import.apply": () => RUN("succeeded"),
     });
     await stringsPushCommand({ ...target(), yes: true });
-    expect(ops(calls)).toEqual(["strings.import.preview", "strings.import.apply", "strings.import.preview", "strings.import.apply"]);
+    // The first one asks for all of them together, which this server does not answer.
+    expect(ops(calls)).toEqual(["strings.import.preview", "strings.import.preview", "strings.import.apply", "strings.import.preview", "strings.import.apply"]);
     const applies = calls.filter((c) => c.name === "strings.import.apply");
     expect(applies.map((c) => [c.body.input.namespace, c.body.input.digest])).toEqual([
-      ["common", "1".repeat(64)],
-      ["aboutPage", "2".repeat(64)],
+      ["common", "2".repeat(64)],
+      ["aboutPage", "3".repeat(64)],
     ]);
   });
 

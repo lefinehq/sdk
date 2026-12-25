@@ -23,6 +23,8 @@ export interface ImportFileInput {
   content: string;
   /** Target languages: reviewed (default) or approved (lefine import from a tool that tracked approval). */
   state?: "reviewed" | "approved";
+  /** With namespace "*" only. false: the server leaves the texts it has. */
+  overwrite?: boolean;
 }
 
 export interface ChangeItem {
@@ -65,6 +67,10 @@ export interface ImportPreview {
   replaces?: { texts: number; byPeople: number };
   /** Texts the import leaves out because they are the source text unchanged; also counted in `tally.skipped`. Absent from an older server. */
   sourceCopies?: SourceCopies;
+  /** `overwrite: false`: texts of the file left out because Lefine has another one. */
+  kept?: { texts: number; keys: string[] };
+  /** Namespace "*" only: what the file does to each one. `alone`: it has to go in a call of its own. */
+  namespaces?: Array<{ name: string; created: number; updated: number; skipped: number; dropped: number; leftOut: number; kept: number; isNew: boolean; alone: boolean }>;
   alreadyImported: { runId: string; at: string } | null;
   /** Empty `locales`: nothing would change. */
   changes: ChangeSet;

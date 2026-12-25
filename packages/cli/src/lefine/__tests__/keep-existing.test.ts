@@ -1,6 +1,7 @@
 /**
  * `--no-overwrite` and the warning before a push replaces texts. The server here keeps texts and a marker as Lefine does:
- * every write moves the marker, and an apply whose digest is from an older marker is a CONFLICT and writes nothing.
+ * every write moves the marker, and an apply whose digest is from an older marker is a CONFLICT and writes nothing. It is a
+ * server that takes one namespace per import; push-together.test.ts has the one that takes them together.
  */
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -75,6 +76,7 @@ beforeEach(() => {
     const name = String(url).split("/v1/ops/")[1]!;
     const { input } = JSON.parse(String(init?.body));
     calls.push({ name, input });
+    if (input.namespace === "*") return Response.json({ ok: false, error: { code: "BAD_INPUT", message: "namespace: letters, digits, dot, dash or underscore" } }, { status: 400 });
     nth[name] = (nth[name] ?? 0) + 1;
     const answer = (): unknown => {
       if (name === "strings.apps.list") return { items: [APP] };
@@ -356,7 +358,7 @@ describe("a push applies only the preview it showed", () => {
     file("en", { a: { x: "X" }, b: { y: "Y" } });
     await push({ locale: "en" });
     const seen = calls.filter((c) => c.name.startsWith("strings.import.")).map((c) => `${c.name.slice(15)} ${c.input.namespace}`);
-    expect(seen).toEqual(["preview a", "apply a", "preview b", "apply b"]);
+    expect(seen).toEqual(["preview *", "preview a", "apply a", "preview b", "apply b"]);
   });
 
   it("a change in Lefine after the preview stops the push: no new preview, and it says what went in", async () => {
@@ -377,7 +379,7 @@ describe("a push applies only the preview it showed", () => {
     file("en", { a: { x: "X" }, b: { y: "Y" } });
     slow = true;
     await push({ locale: "en" });
-    const seen = calls.slice(1).map((c) => c.name.replace("strings.", ""));
+    const seen = calls.slice(1).filter((c) => c.input.namespace !== "*").map((c) => c.name.replace("strings.", ""));
     expect(seen).toEqual(["import.preview", "import.apply", "runs.get", "import.preview", "import.apply", "runs.get"]);
     expect(out.join("\n")).toContain("Pushed 2 texts");
   });

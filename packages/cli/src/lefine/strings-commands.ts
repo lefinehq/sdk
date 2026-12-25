@@ -21,6 +21,7 @@ import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { githubActionsAuth } from "./github-oidc.js";
 import { previewKeeping, refusal, replacedBy, replacedExactly, replacedKeys, replaceWarning, type Replaced } from "./keep-existing.js";
 import { notLiveJson, notLiveLines } from "./not-live.js";
+import { apart, namesIn, type Part, parts, previewTogether, together, withoutAlone } from "./push-parts.js";
 import { rerunWith } from "./rerun.js";
 import { safeText } from "./safe-text.js";
 import { detectBinding, fetchSourceKeys, renderStringsTypes, type TypesBinding } from "./strings-types.js";
@@ -29,6 +30,7 @@ import {
   releasesWithoutChanges,
   itemsOf,
   type AppSummary,
+  type ChangeItem,
   type CheckPage,
   type DeliveryChecks,
   type ImportFileInput,
@@ -99,6 +101,8 @@ export interface Session {
   /** The app's id in the key's workspace. */
   appId: string;
   app: AppSummary;
+  /** The server does not take many namespaces in one import: each goes on its own. */
+  oneByOne?: boolean;
 }
 
 /**
@@ -410,7 +414,7 @@ export interface PushFile {
   state?: "reviewed" | "approved";
 }
 
-/** The import takes one namespace per call: top-level keys of a JSON file, or the whole of another format's file. */
+/** One import per namespace: top-level keys of a JSON file, or the whole of another format's file. push-parts.ts puts them together. */
 function importInputs(session: Session, { source, other, state }: PushFile): ImportFileInput[] {
   const inputs = other ? [other] : [];
   for (const [namespace, value] of Object.entries(source.messages)) {
@@ -428,6 +432,8 @@ function importInputs(session: Session, { source, other, state }: PushFile): Imp
   }
   return inputs;
 }
+
+const partsOf = (session: Session, inputs: ImportFileInput[], options: PushOptions): Part[] => (options.yes && !session.oneByOne ? parts(inputs) : apart(inputs));
 
 /** An old i18n config can name another language than the app: then a source file goes in as a translation. */
 const readAs = (session: Session, locale: string, options: PushOptions, state?: string): string =>
@@ -448,8 +454,15 @@ export async function refuseToReplace(session: Session, files: PushFile[], optio
   const locales = new Set<string>();
   for (const [i, file] of files.entries()) {
     if (isSourceLocale(session, file.source.locale)) continue;
-    for (const input of inputs[i]!) {
-      const preview = await session.ops.callOp<ImportPreview>("strings.import.preview", input);
+    const todo = partsOf(session, inputs[i]!, options);
+    for (let part = todo.shift(); part; part = todo.shift()) {
+      const { input } = part;
+      const preview = together(part) ? await previewTogether(session.ops, part, false) : await session.ops.callOp<ImportPreview>("strings.import.preview", input);
+      if (!preview) {
+        session.oneByOne = true;
+        todo.unshift(...apart(part.single));
+        continue;
+      }
       const r = await replacedExactly(session.ops, input, preview);
       if (r.texts === 0 && !r.atLeast) continue;
       previews.push(preview);
@@ -468,24 +481,27 @@ export async function refuseToReplace(session: Session, files: PushFile[], optio
 /** Waits for an import Lefine still works on (a very big file goes to a queue). After ten minutes the run is given back as it is. */
 async function runEnd(session: Session, run: Run): Promise<Run> {
   const until = Date.now() + 10 * 60_000;
+  let pause = 250;
   while (run.status === "running" || run.status === "waiting") {
     run = await session.ops.callOp<Run>("strings.runs.get", { appId: session.appId, runId: run.id });
     if ((run.status !== "running" && run.status !== "waiting") || Date.now() > until) break;
-    await realSleep(2000);
+    await realSleep(pause);
+    pause = Math.min(2000, pause * 2);
   }
   return run;
 }
 
 /**
- * One language file: each namespace is previewed, shown, asked and applied before the next one is looked at. An apply
+ * One language file, in the parts push-parts.ts makes of it: each is previewed, shown, asked and applied before the next one is
+ * looked at. An apply
  * takes the digest of the preview that was shown and no other: every import makes older digests stale, and when anything
  * in the app changed meanwhile the server refuses it (CONFLICT, nothing is written) and the push stops there.
  * Prints its own lines; the caller prints the --json result.
  */
 export async function pushOne(session: Session, source: PushSource, other: ImportFileInput | null, options: PushOptions, ask: Ask, state?: "reviewed" | "approved"): Promise<PushResult> {
   const isSource = isSourceLocale(session, source.locale);
-  const inputs = importInputs(session, { source, other, state });
-  const kept: string[] = [];
+  const todo = partsOf(session, importInputs(session, { source, other, state }), options);
+  const kept = { texts: 0, keys: [] as string[] };
   const copies: SourceCopies = { texts: 0, missing: 0, keys: [] };
   const previews: ImportPreview[] = [];
   const runs: Run[] = [];
@@ -498,14 +514,14 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
     applied,
     tally: total,
     ...(warned ? { replaces: replacedBy(previews) } : {}),
-    ...(kept.length > 0 ? { kept: { texts: kept.length, keys: kept.slice(0, 20) } } : {}),
+    ...(kept.texts > 0 ? { kept: { ...kept, keys: kept.keys.slice(0, 20) } } : {}),
     ...(copies.texts > 0 ? { sourceCopies: { ...copies, keys: copies.keys.slice(0, 20) } } : {}),
     runs,
     bad: runs.filter((r) => r.status !== "succeeded" && waitingDetail(r) === null),
     ...(waits().length ? { waiting: true as const, detail: waits().join("\n") } : {}),
   });
   const where = (from: number) => {
-    const left = inputs.slice(from).map((i) => i.namespace);
+    const left = namesIn(todo.slice(from));
     return `${sent.length > 0 ? ` Pushed before it: ${sent.map(s).join(", ")}.` : ""}${left.length > 0 ? ` Not tried: ${left.map(s).join(", ")}.` : ""}`;
   };
 
@@ -513,27 +529,44 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
     console.log();
     console.log(`  ${bold(s(appLabel(session)))} ${isSource ? "" : `${bold(s(source.locale))} `}${dim(`from ${s(source.path)}`)}`);
   }
-  for (const [i, whole] of inputs.entries()) {
+  // `todo` changes on the way: a part the server does not take together is put back as smaller ones.
+  for (let i = 0; i < todo.length; i++) {
+    const part = todo[i]!;
+    const whole = part.input;
+    const many = together(part);
     let input = whole;
     let preview: ImportPreview;
-    let left: string[] = [];
-    if (options.overwrite === false) {
+    let left = { texts: 0, keys: [] as string[] };
+    if (many) {
+      const found = await previewTogether(session.ops, part, options.overwrite === false);
+      if (!found) session.oneByOne = true;
+      const instead = found ? withoutAlone(part, found) : apart(part.single);
+      if (!found || instead) {
+        todo.splice(i--, 1, ...instead!);
+        continue;
+      }
+      preview = found;
+      if (options.overwrite === false) input = { ...whole, overwrite: false };
+      left = found.kept ?? left;
+    } else if (options.overwrite === false) {
       const rest = await previewKeeping(session.ops, whole);
-      left = rest.kept;
-      kept.push(...left);
-      total.skipped += rest.same + left.length;
+      left = { texts: rest.kept.length, keys: rest.kept };
+      total.skipped += rest.same + left.texts;
       [input, preview] = [rest.input, rest.preview ?? NOTHING_LEFT];
     } else preview = await session.ops.callOp<ImportPreview>("strings.import.preview", whole);
+    kept.texts += num(left.texts);
+    kept.keys.push(...left.keys);
     previews.push(preview);
     for (const k of Object.keys(total) as Array<keyof typeof total>) total[k] += num(preview.tally[k]);
     copies.texts += num(preview.sourceCopies?.texts);
     copies.missing += num(preview.sourceCopies?.missing);
-    // A String Catalog holds every language: its names say which one already.
-    copies.keys.push(...(preview.sourceCopies?.keys ?? []).map((k) => (whole.fileName.endsWith(".xcstrings") ? k : `${whole.namespace}.${k}`)));
+    // A String Catalog holds every language and a part many namespaces: their names say which one already.
+    copies.keys.push(...(preview.sourceCopies?.keys ?? []).map((k) => (many || whole.fileName.endsWith(".xcstrings") ? k : `${whole.namespace}.${k}`)));
     const nothing = num(preview.tally.created) + num(preview.tally.updated) === 0;
     const warning = nothing ? null : replaceWarning(replacedBy([preview]), isSource);
     if (warning) warned = true;
     if (!options.json) show(whole.namespace, preview, source.locale, isSource, left);
+    const notPushed = many ? `The ${s(source.locale)} texts of ${plural(part.single.length, "namespace")} were not pushed` : `"${s(whole.namespace)}" (${s(source.locale)}) was not pushed`;
     if (warning) {
       if (options.json) console.error(warning);
       else console.log(yellow(`  ${warning}`));
@@ -543,12 +576,12 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
     if (!isSource && options.overwrite === undefined && (options.yes || !canAsk(options))) {
       const r = await replacedExactly(session.ops, input, preview);
       if (r.texts > 0 || r.atLeast) {
-        throw new Error(`${sent.length === 0 ? "Nothing was pushed." : `"${s(whole.namespace)}" (${s(source.locale)}) was not pushed.${where(i + 1)}`} ${refusal(r, replacedKeys([preview]), Boolean(state))}${readAs(session, source.locale, options, state)}`);
+        throw new Error(`${sent.length === 0 ? "Nothing was pushed." : `${notPushed}.${where(i + 1)}`} ${refusal(r, replacedKeys([preview]), Boolean(state))}${readAs(session, source.locale, options, state)}`);
       }
     }
-    const part = inputs.length > 1 ? ` to ${s(whole.namespace)} (${i + 1} of ${inputs.length})` : "";
-    if (!(await confirmOrExplain(isSource ? `Apply these changes${part}?` : `Apply the ${s(source.locale)} changes${part}?`, options, ask))) {
-      if (!options.json) console.log(sent.length === 0 ? "  Cancelled. Nothing was changed." : `  Cancelled.${where(inputs.length)}`);
+    const which = todo.length > 1 ? ` to ${s(whole.namespace)} (${i + 1} of ${todo.length})` : "";
+    if (!(await confirmOrExplain(isSource ? `Apply these changes${which}?` : `Apply the ${s(source.locale)} changes${which}?`, options, ask))) {
+      if (!options.json) console.log(sent.length === 0 ? "  Cancelled. Nothing was changed." : `  Cancelled.${where(todo.length)}`);
       return result(false);
     }
 
@@ -557,19 +590,18 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
       run = (await session.ops.callOp<RunOutput>("strings.import.apply", { ...input, digest: preview.digest })).run;
     } catch (err) {
       if (!(err instanceof LefineError)) throw err;
-      const name = `"${s(whole.namespace)}" (${s(source.locale)}) was not pushed`;
-      if (err.code === "CONFLICT") throw new LefineError("CONFLICT", `${name}, because what was shown is not what is in Lefine now.${where(i + 1)}`);
-      if (sent.length > 0 && !options.json) console.error(yellow(`  ${name}.${where(i + 1)}`));
+      if (err.code === "CONFLICT") throw new LefineError("CONFLICT", `${notPushed}, because what was shown is not what is in Lefine now.${where(i + 1)}`);
+      if (sent.length > 0 && !options.json) console.error(yellow(`  ${notPushed}.${where(i + 1)}`));
       throw err;
     }
     run = await runEnd(session, run);
     runs.push(run);
     // "partial" goes on: a changed source text that waits for a person's yes does not hold up the other namespaces.
     if (run.status !== "succeeded" && run.status !== "partial") {
-      if (!options.json && i + 1 < inputs.length) console.log(yellow(`  "${s(whole.namespace)}" did not go in.${where(i + 1)}`));
+      if (!options.json && i + 1 < todo.length) console.log(yellow(`  ${notPushed}.${where(i + 1)}`));
       break;
     }
-    sent.push(whole.namespace);
+    sent.push(...namesIn([part]));
   }
 
   const done = result(false);
@@ -577,12 +609,12 @@ export async function pushOne(session: Session, source: PushSource, other: Impor
   if (options.json) return done;
   console.log();
   if (runs.length === 0 && copies.texts > 0) console.log("  Nothing was pushed.");
-  else if (runs.length === 0) console.log(`  Nothing to push. Lefine already has ${kept.length > 0 ? "a text for each of these keys" : "these texts"}.`);
+  else if (runs.length === 0) console.log(`  Nothing to push. Lefine already has ${kept.texts > 0 ? "a text for each of these keys" : "these texts"}.`);
   else if (done.bad.length === 0) console.log(`  ${green("✓")} Pushed ${plural(total.created + total.updated, "text")}${isSource ? "" : ` in ${s(source.locale)}`}.`);
   if (copies.texts > 0) for (const line of leftOutLines(copies, source.locale, session.app.sourceLocale, options)) console.log(yellow(`  ${line}`));
   if (done.bad.length === 0 && done.waiting) for (const line of done.detail!.split("\n")) console.log(yellow(`  Waiting for a person: ${s(line)}`));
   if (done.bad.length > 0) {
-    console.log(red(`  ${plural(done.bad.length, "namespace")} did not finish cleanly:`));
+    console.log(red(`  ${plural(done.bad.length, "import")} did not finish cleanly:`));
     for (const r of done.bad) for (const step of r.steps) console.log(`    ${s(step.name)}: ${s(step.status)} ${dim(s(step.detail))}`);
     if (done.bad[0]?.failure) console.log(red(`  ${s(done.bad[0].failure.reason)} ${s(done.bad[0].failure.fixAction)}`));
   }
@@ -603,27 +635,47 @@ function leftOutLines(copies: SourceCopies, locale: string, sourceLocale: string
 }
 
 /** What one namespace's preview would change, for a person to read. */
-function show(namespace: string, preview: ImportPreview, locale: string, isSource: boolean, kept: string[]): void {
+function show(namespace: string, preview: ImportPreview, locale: string, isSource: boolean, kept: { texts: number; keys: string[] }): void {
   const t = preview.tally;
-  console.log(
-    `    ${cyan(s(namespace))}${preview.newNamespace ? dim(" (new)") : ""}: ${green(`${num(t.created)} new`)}, ${yellow(`${num(t.updated)} changed`)}, ${dim(`${num(t.skipped) - num(preview.sourceCopies?.texts)} same`)}${num(preview.sourceCopies?.texts) ? `, ${yellow(`${num(preview.sourceCopies?.texts)} left out`)}` : ""}${num(t.dropped) ? `, ${red(`${num(t.dropped)} dropped`)}` : ""}`,
-  );
-  for (const d of preview.dropped.slice(0, 5)) console.log(`      ${red("-")} ${s(d.key)}: ${s(d.reason)}`);
-  if (preview.alreadyImported) console.log(dim(`      This exact file was already imported at ${s(preview.alreadyImported.at)}.`));
   const sample = preview.changes.locales.filter((l) => l.locale === locale).flatMap((l) => l.items);
-  for (const item of sample.slice(0, 5)) {
-    console.log(`      ${cyan(s(`${item.namespace}.${item.key}`))} ${dim(s(item.kind))}`);
-    if (item.before !== null) console.log(`        ${red("-")} ${s(item.before)}`);
-    if (item.after !== null) console.log(`        ${green("+")} ${s(item.after)}`);
+  if (preview.namespaces) {
+    for (const n of preview.namespaces) {
+      line(n.name, { ...n, same: num(n.skipped) - num(n.leftOut) - num(n.kept) });
+      showSample(sample.filter((i) => i.namespace === n.name), num(n.created) + num(n.updated));
+    }
+  } else {
+    const leftOut = num(preview.sourceCopies?.texts);
+    line(namespace, { ...t, isNew: preview.newNamespace, leftOut, same: num(t.skipped) - leftOut });
   }
-  if (sample.length > 5) console.log(dim(`      ...and ${sample.length - 5} more`));
+  for (const d of preview.dropped.slice(0, 5)) console.log(`      ${red("-")} ${s(d.key)}: ${s(d.reason)}`);
+  if (preview.namespaces && num(t.dropped) > 5) console.log(dim(`      ...and ${num(t.dropped) - 5} more that could not be imported`));
+  if (preview.alreadyImported) console.log(dim(`      This exact file was already imported at ${s(preview.alreadyImported.at)}.`));
+  if (!preview.namespaces) showSample(sample, sample.length);
   // A language file makes the keys it names, like the source does, but they have no source text yet.
   if (!isSource && num(t.created) > 0) {
     console.log(yellow(`  ${plural(num(t.created), "key")} in this file ${num(t.created) === 1 ? "is" : "are"} not in Lefine yet: ${num(t.created) === 1 ? "it" : "they"} would be added with only the ${s(locale)} text.`));
   }
-  if (kept.length > 0) {
-    console.log(`  Kept ${plural(kept.length, "text that is", "texts that are")} in Lefine already: ${kept.slice(0, 5).map(s).join(", ")}${kept.length > 5 ? ` and ${kept.length - 5} more` : ""}.`);
+  if (kept.texts > 0) {
+    console.log(`  Kept ${plural(kept.texts, "text that is", "texts that are")} in Lefine already: ${kept.keys.slice(0, 5).map(s).join(", ")}${kept.texts > 5 ? ` and ${kept.texts - 5} more` : ""}.`);
   }
+}
+
+/** "home: 3 new, 1 changed, 12 same" */
+function line(namespace: string, n: { created: number; updated: number; same: number; leftOut: number; dropped: number; isNew: boolean }): void {
+  console.log(
+    `    ${cyan(s(namespace))}${n.isNew ? dim(" (new)") : ""}: ${green(`${num(n.created)} new`)}, ${yellow(`${num(n.updated)} changed`)}, ${dim(`${n.same} same`)}${num(n.leftOut) ? `, ${yellow(`${num(n.leftOut)} left out`)}` : ""}${num(n.dropped) ? `, ${red(`${num(n.dropped)} dropped`)}` : ""}`,
+  );
+}
+
+/** The first texts that change, before and after. `total`: how many there are. */
+function showSample(items: ChangeItem[], total: number): void {
+  for (const item of items.slice(0, 5)) {
+    console.log(`      ${cyan(s(`${item.namespace}.${item.key}`))} ${dim(s(item.kind))}`);
+    if (item.before !== null) console.log(`        ${red("-")} ${s(item.before)}`);
+    if (item.after !== null) console.log(`        ${green("+")} ${s(item.after)}`);
+  }
+  const more = total - Math.min(5, items.length);
+  if (more > 0) console.log(dim(`      ...and ${more} more`));
 }
 
 // ── check ──────────────────────────────────────────────────────────────
