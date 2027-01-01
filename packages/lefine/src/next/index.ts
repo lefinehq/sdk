@@ -11,6 +11,19 @@ import { createProxy } from "./proxy.js";
 import { revalidate } from "./revalidate.js";
 import { findLocale, localize, type Prefix, type Routing } from "./routing.js";
 
+/** What Next sets in NEXT_PHASE during `next build` and in its prerender workers. */
+export const BUILD_PHASE = "phase-production-build";
+/** During the build, a batch at most this often (instead of once a minute): a build is often over within a minute. */
+export const BUILD_FLUSH_MS = 10_000;
+
+function building(): boolean {
+  try {
+    return process.env.NEXT_PHASE === BUILD_PHASE;
+  } catch {
+    return false;
+  }
+}
+
 export interface LefineConfig extends ServerConfig {
   locales: readonly string[];
   defaultLocale: string;
@@ -28,7 +41,23 @@ export function createLefine(config: LefineConfig) {
   // instance serve old texts after a webhook. bench/ and docs/benchmark.md.)
   // No promise shared between renders: with Cache Components the layout's Provider and the page's getStrings, awaiting
   // one manifest request, stopped `next build` of a fresh create-next-app 16.4 (2026-10-28). Next's cache dedupes.
-  const core = createCore(config, { runtime: "next", fetch: nextFetch, manifestTtlMs: 0, shareInFlight: false, wrap: keyed });
+  // A static page renders once, in `next build`, and never on a request: its server-side missing keys are reported from the
+  // build, or never. So during the build: missing keys only (a build's load times are no visitor's), a batch every 10 s
+  // instead of every minute, and a last one when the build worker's event loop ends. A request to a running server is as before.
+  const atBuild = building();
+  const analytics = atBuild && config.analytics ? { ...config.analytics, perf: false } : config.analytics;
+  const core = createCore(
+    { ...config, analytics },
+    { runtime: "next", fetch: nextFetch, manifestTtlMs: 0, shareInFlight: false, wrap: keyed, ...(atBuild ? { analyticsRuntime: { flushEveryMs: BUILD_FLUSH_MS } } : {}) },
+  );
+  if (atBuild && core.analytics) {
+    const hub = core.analytics;
+    try {
+      process.once("beforeExit", () => void hub.flush({ final: true }));
+    } catch {
+      // no process events here: the 10 s batches still go
+    }
+  }
   /** The configured spelling of a locale; an unknown one is a 404 page. */
   const known = (locale: string): string => findLocale(routing, locale) ?? notFound();
 

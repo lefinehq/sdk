@@ -4,7 +4,7 @@ import { compileMessages } from "../strings/compile.js";
 import { devOnError } from "../strings/dev.js";
 import type { FormatError, Formats } from "../strings/format.js";
 import type { MessageTree } from "../strings/ir.js";
-import { bindLifecycle, onEdge, resolveAnalytics, type AnalyticsConfig } from "../analytics/core.js";
+import { bindLifecycle, onEdge, resolveAnalytics, type AnalyticsConfig, type AnalyticsRuntime } from "../analytics/core.js";
 import { createStringsLoader, DEFAULT_CDN_URL, type AppStateLike, type StringsStorage, type StringsUpdate } from "../strings/loader.js";
 
 export type { AppStateLike, StringsStorage, StringsUpdate };
@@ -102,12 +102,15 @@ export interface ClientAnalytics {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type Wrap = <T extends Translator<any, any>>(t: T) => T;
 
-export function createCore(config: ServerConfig, options: { runtime?: "next"; fetch?: typeof fetch; manifestTtlMs?: number; staleWhileRevalidate?: boolean; shareInFlight?: boolean; wrap?: Wrap } = {}) {
-  const { wrap = (t) => t, ...loaderOptions } = options;
+export function createCore(
+  config: ServerConfig,
+  options: { runtime?: "next"; fetch?: typeof fetch; manifestTtlMs?: number; staleWhileRevalidate?: boolean; shareInFlight?: boolean; wrap?: Wrap; analyticsRuntime?: AnalyticsRuntime } = {},
+) {
+  const { wrap = (t) => t, analyticsRuntime, ...loaderOptions } = options;
   const storage = config.storage ?? (config.snapshot ? snapshotStorage(config.snapshot) : undefined);
   const compiled = new Map<string, MessageTree>();
   // Events go to the edge the texts come from (`cdn`): a local or staging app never reports to production.
-  const analytics = resolveAnalytics(onEdge(config.analytics, config.cdn));
+  const analytics = resolveAnalytics(onEdge(config.analytics, config.cdn), analyticsRuntime);
   const recorder = analytics?.forApp(config.project);
   // React Native: the AppState the app gave for foreground revalidation also tells us when it leaves the foreground (flush).
   if (analytics && config.revalidateOnForeground) bindLifecycle(analytics, { appState: config.revalidateOnForeground.appState });
