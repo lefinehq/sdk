@@ -18,6 +18,8 @@ it("the lefine bin builds and runs with no dependencies installed", () => {
     const help = run("--help");
     for (const command of ["init", "login", "strings", "content", "migrate", "mcp"]) expect(help).toContain(command);
     expect(run("strings", "--help")).toContain("types");
+    // TypeScript is an optional peer: a command that needs it says so, and only when it runs.
+    expect(() => run("migrate", ".")).toThrow("npm i -D typescript");
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

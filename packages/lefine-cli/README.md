@@ -141,7 +141,7 @@ Moves in from Crowdin, Lokalise, Phrase, Transifex or POEditor: their export (a 
 lefine migrate ./src
 lefine migrate ./src --write
 ```
-Moves next-intl and `@better-i18n` code to lefine. It rewrites what maps one to one and lists the rest. It is a dry run unless you pass `--write`. `--lefine-import <path>` sets where your `lefine.ts` is imported from (default `@/lefine`).
+Moves next-intl and `@better-i18n` code to lefine. It rewrites the calls that map one to one. A call it cannot move safely stays as it is, with its import, and is listed with its line: your own hooks, shadowed names and comments are never touched, and a second run changes nothing. It is a dry run unless you pass `--write`. `--lefine-import <path>` sets where your `lefine.ts` is imported from (default `@/lefine`).
 
 ## Content
 
