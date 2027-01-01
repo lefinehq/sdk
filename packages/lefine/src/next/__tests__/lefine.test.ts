@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { clientInfoHeaders } from "../../client-info.js";
+
+const INFO = clientInfoHeaders();
 
 vi.mock("next/navigation", () => ({
   notFound: () => {
@@ -89,7 +92,7 @@ describe("createLefine", () => {
     await lefine.getStrings("de", "home");
     const manifests = seen.filter((s) => s.path.endsWith("/manifest.json"));
     expect(manifests.length).toBe(1);
-    expect(manifests[0]?.headers).toBeUndefined();
+    expect(manifests[0]?.headers).toEqual(INFO);
 
     store.clear();
     const t = await lefine.getStrings("de", "home");
@@ -97,7 +100,7 @@ describe("createLefine", () => {
     const refreshed = seen.filter((s) => s.path.endsWith("/manifest.json"));
     expect(refreshed).toHaveLength(2);
     expect(refreshed.map((s) => s.env)).toEqual(["server", "server"]);
-    expect(refreshed[1]?.headers).toEqual({ "If-None-Match": '"m1"' });
+    expect(refreshed[1]?.headers).toEqual({ ...INFO, "If-None-Match": '"m1"' });
     expect(refreshed[1]?.rev).toBe("1");
   });
 
@@ -110,7 +113,7 @@ describe("createLefine", () => {
     await cachedFetch(`${url}&rev=6`);
     await cachedFetch(`${url}&rev=7`);
 
-    expect(fetch).toHaveBeenCalledExactlyOnceWith(`${url}&rev=6`, undefined);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`${url}&rev=6`, { headers: INFO });
   });
 
   it("clears the conditional entry on unpublish and falls back to the key", async () => {
@@ -124,7 +127,7 @@ describe("createLefine", () => {
     store.clear();
     expect((await lefine.getStrings("de", "home"))("title", { name: "Ada" })).toBe("Hallo Ada");
     const manifests = seen.filter((s) => s.path.endsWith("/manifest.json"));
-    expect(manifests[2]?.headers).toBeUndefined();
+    expect(manifests[2]?.headers).toEqual(INFO);
     expect(manifests[2]?.rev).toBeNull();
   });
 

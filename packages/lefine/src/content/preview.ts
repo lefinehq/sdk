@@ -3,6 +3,7 @@
  * `content:read`: a secret, so preview runs on the server only. Lefine has no public preview route yet (#26 slice 2); when it
  * lands, this file is the one to change.
  */
+import { clientInfoHeaders } from "../client-info.js";
 import { cdnLocale } from "../locale.js";
 import { localeChain } from "./locale.js";
 import { localizeData, type ModelField } from "./localize.js";
@@ -73,6 +74,7 @@ export function createPreviewReader(
         headers: {
           "Content-Type": "application/json",
           Accept: "application/json",
+          ...clientInfoHeaders(),
           Authorization: `Bearer ${options.key}`,
         },
         body: JSON.stringify({ input }),
