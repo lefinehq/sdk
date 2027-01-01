@@ -140,6 +140,23 @@ describe("patternToRegex", () => {
 // ---------------------------------------------------------------------------
 
 describe("matchDynamicPattern", () => {
+  it("gives the same answer as the regex, for every short pattern", () => {
+    const pieces = ["a", "b", ".", "${x}"];
+    const words = (of: string[], length: number): string[] => (length === 0 ? [""] : words(of, length - 1).flatMap((w) => of.map((p) => w + p)));
+    const keys = [1, 2, 3, 4, 5].flatMap((n) => words(["a", "b", "."], n));
+    for (const pattern of [1, 2, 3, 4, 5].flatMap((n) => words(pieces, n))) {
+      const regex = patternToRegex(pattern);
+      expect(matchDynamicPattern(pattern, keys)).toEqual(keys.filter((k) => regex.test(k)));
+    }
+  });
+
+  it("a name with many run-time parts ends at once", () => {
+    const started = performance.now();
+    expect(matchDynamicPattern(`a${"${x}".repeat(40)}Z`, ["a".repeat(300)])).toEqual([]);
+    expect(matchDynamicPattern("${x}a".repeat(40) + "Z", ["a".repeat(300)])).toEqual([]);
+    expect(performance.now() - started).toBeLessThan(500);
+  });
+
   it("returns empty array when remoteKeys is empty", () => {
     expect(matchDynamicPattern("plans.${x}.name", [])).toEqual([]);
   });

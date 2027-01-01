@@ -65,8 +65,27 @@ export function extractStaticSegments(pattern: string): {
  * @returns Array of matching remote keys
  */
 export function matchDynamicPattern(pattern: string, remoteKeys: string[]): string[] {
-  const regex = patternToRegex(pattern);
-  return remoteKeys.filter(key => regex.test(key));
+  const parts = pattern.split(/\$\{[^}]+\}/);
+  return remoteKeys.filter((key) => partsInOrder(parts, key));
+}
+
+/**
+ * The same answer as patternToRegex, without a regex: a file with `a${b}${c}${d}…` in it made the regex try every split
+ * of every key, and the command never ended. Here each fixed part is looked for once, from where the last one ended.
+ */
+function partsInOrder(parts: string[], key: string): boolean {
+  if (parts.length === 1) return key === parts[0];
+  const first = parts[0]!;
+  const last = parts[parts.length - 1]!;
+  if (key.length < first.length + last.length || !key.startsWith(first) || !key.endsWith(last)) return false;
+  const end = key.length - last.length;
+  let from = first.length;
+  for (const part of parts.slice(1, -1)) {
+    const at = key.indexOf(part, from);
+    if (at < 0 || at + part.length > end) return false;
+    from = at + part.length;
+  }
+  return true;
 }
 
 /**
