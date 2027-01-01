@@ -4,18 +4,18 @@
  * lib/ next to app/, or in a plain object. A key whose name stands in quotes somewhere is never called unused.
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { followLink } from "../analyzer/unread.js";
 
 const SKIP = new Set(["node_modules", "dist", "build", "out", "coverage", "vendor", "Pods", "DerivedData", "target"]);
 /** Files that hold code or markup. Not .json, .po and the like: a locale file names every key. */
 const CODE = /\.(?:[cm]?[jt]sx?|vue|svelte|astro|mdx?|html?|php|twig|blade|erb|rb|py|go|rs|java|kt|kts|swift|m|mm|dart|cs|cshtml|razor|ex|exs|heex|liquid|hbs|ejs|njk|graphql)$/;
-const MAX_BYTES = 1_000_000;
+const MAX_BYTES = 20_000_000;
 
 /** Quoted texts of one file, each side of a quote mark by itself: `a: "x"` gives x. */
 export function quotedTexts(text: string, into: Set<string>): void {
   for (const line of text.split("\n")) {
-    if (line.length > 20_000) continue; // a minified bundle
     for (const part of line.split(/["'`]/)) if (part.length > 0 && part.length <= 300) into.add(part);
   }
 }
@@ -26,9 +26,22 @@ export function quotedTextsIn(rootDir: string, onUnread?: (path: string) => void
   const skipped = (path: string, err: unknown): void => {
     if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") onUnread?.(path);
   };
+  const seen = new Set<string>();
+  const read = (path: string): void => {
+    try {
+      if (statSync(path).size > MAX_BYTES) onUnread?.(path);
+      else quotedTexts(readFileSync(path, "utf-8"), found);
+    } catch (err) {
+      skipped(path, err);
+    }
+  };
   const walk = (dir: string): void => {
     let entries;
     try {
+      // A link can lead back to a folder above it.
+      const real = realpathSync(dir);
+      if (seen.has(real)) return;
+      seen.add(real);
       entries = readdirSync(dir, { withFileTypes: true });
     } catch (err) {
       skipped(dir, err);
@@ -38,13 +51,12 @@ export function quotedTextsIn(rootDir: string, onUnread?: (path: string) => void
       if (entry.name.startsWith(".") || SKIP.has(entry.name)) continue;
       const path = join(dir, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (entry.isFile() && CODE.test(entry.name)) {
-        try {
-          if (statSync(path).size <= MAX_BYTES) quotedTexts(readFileSync(path, "utf-8"), found);
-        } catch (err) {
-          skipped(path, err);
-        }
-      }
+      else if (entry.isSymbolicLink()) {
+        const to = followLink(rootDir, path);
+        if (to?.kind === "file" && CODE.test(entry.name)) read(path);
+        else if (to?.kind === "folder" && to.outside) onUnread?.(path);
+        else if (to?.kind === "folder") walk(path);
+      } else if (entry.isFile() && CODE.test(entry.name)) read(path);
     }
   };
   walk(rootDir);

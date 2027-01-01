@@ -414,7 +414,9 @@ export function analyzeSourceText(
 
     // Detect bindings in VariableDeclarations
     if (ts.isVariableDeclaration(node) && node.initializer) {
-      const binding = detectBinding(node.initializer);
+      // `const tr = t` is the same translator.
+      const same = ts.isIdentifier(node.initializer) ? getCurrentBindings()[node.initializer.text] : undefined;
+      const binding = same ?? detectBinding(node.initializer);
       if (binding) {
         if (ts.isIdentifier(node.name)) {
           registerBinding(node.name.text, binding);

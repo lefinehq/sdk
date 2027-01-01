@@ -4,8 +4,9 @@
  * Collect TypeScript/JavaScript files for analysis
  */
 
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
+import { followLink } from "./unread.js";
 
 export interface CollectOptions {
   rootDir: string;
@@ -74,6 +75,7 @@ export async function collectFiles(options: CollectOptions): Promise<string[]> {
     }
   }
 
+  const seen = new Set<string>();
   for (const dir of dirsToScan) {
     const fullDir = join(rootDir, dir);
     collectFromDir(
@@ -84,6 +86,7 @@ export async function collectFiles(options: CollectOptions): Promise<string[]> {
       extensions,
       globPatterns,
       options.onUnread,
+      seen,
     );
   }
 
@@ -98,8 +101,13 @@ function collectFromDir(
   extensions: string[],
   globPatterns: string[] = [],
   onUnread?: (path: string) => void,
+  /** The folders read so far, by their real path: a link can lead back to one. */
+  seen: Set<string> = new Set(),
 ): void {
   try {
+    const real = realpathSync(dir);
+    if (seen.has(real)) return;
+    seen.add(real);
     const entries = readdirSync(dir, { withFileTypes: true });
 
     for (const entry of entries) {
@@ -107,7 +115,12 @@ function collectFromDir(
 
       const fullPath = join(dir, entry.name);
 
-      if (entry.isDirectory()) {
+      const link = entry.isSymbolicLink() ? followLink(rootDir, fullPath) : null;
+      if (link?.outside) {
+        // Not read: its texts would be in the report.
+        const code = link.kind === "folder" || extensions.some((ext) => entry.name.endsWith(ext));
+        if (code && !shouldExcludeFile(fullPath, globPatterns)) onUnread?.(fullPath);
+      } else if (entry.isDirectory() || link?.kind === "folder") {
         // Check if directory matches glob pattern like **/components/ui/**
         if (shouldExcludeFile(fullPath, globPatterns)) continue;
         collectFromDir(
@@ -118,8 +131,9 @@ function collectFromDir(
           extensions,
           globPatterns,
           onUnread,
+          seen,
         );
-      } else if (entry.isFile()) {
+      } else if (entry.isFile() || link) {
         const ext = entry.name.slice(entry.name.lastIndexOf("."));
         if (extensions.includes(ext)) {
           // Check if file matches glob pattern

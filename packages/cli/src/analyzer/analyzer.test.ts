@@ -308,5 +308,21 @@ describe("the keys one t() call can name", () => {
     const all = (source: string) => analyzeSourceText(source, "ease.ts").issues;
     expect(all("const t = (x) => x * x;\nexport const y = (v) => t(v);")).toEqual([]);
     expect(all("export const y = t(5);")).toEqual([]);
+    expect(all("function C({ a }) {\n  const t = useStrings();\n  return [t(a > 1), t(!a), t({ a }), t([a]), t(null), t(() => a)];\n}")).toEqual([]);
+  });
+
+  it("what can be a text is never passed over", () => {
+    for (const call of ["t((0, id))", "t(a = id)", "t(a ??= id)", "t(String.raw`x`)", "t(...item)", "t(KEYS[id])", "t(id!)", "t(typeof id)"]) {
+      expect(found(call)).toEqual(["any of nav"]);
+    }
+    expect(found('t((0, "on"))')).toEqual(["nav.on"]);
+  });
+
+  it("the same translator under another name, and a function of the file that hands the name on", () => {
+    const keys = (source: string) => analyzeSourceText(source, "test.tsx").issues.filter((i) => i.type === "string-variable").map((i) => (i.anyKey ? "any" : i.key));
+    expect(keys('function C({ id }) {\n  const t = useStrings("nav");\n  const say = t;\n  return [say("on"), say(id)];\n}')).toEqual(["nav.on", "any"]);
+    expect(keys("const t = (key) => lefine.translate(key);\nexport const y = (v) => t(v);")).toEqual(["any"]);
+    // The file has a t() of its own, but this one came in as a prop.
+    expect(keys("const t = (x) => x * x;\nexport const Row = ({ t, id }) => t(id);")).toEqual(["any"]);
   });
 });

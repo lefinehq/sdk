@@ -37,7 +37,7 @@ interface NamedKeys {
 
 /** Both sides of `a ? "x" : "y"` and `a ?? "x"` are keys; `"plans." + id` is a pattern. */
 function namedKeys(expr: ts.Expression, out: NamedKeys): void {
-  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr) || ts.isSatisfiesExpression(expr)) {
+  if (ts.isParenthesizedExpression(expr) || ts.isAsExpression(expr) || ts.isNonNullExpression(expr) || ts.isSatisfiesExpression(expr) || ts.isTypeAssertionExpression(expr)) {
     return namedKeys(expr.expression, out);
   }
   if (ts.isStringLiteralLike(expr)) {
@@ -58,14 +58,40 @@ function namedKeys(expr: ts.Expression, out: NamedKeys): void {
       const pattern = concatPattern(expr);
       if (pattern.replace(/\$\{[^}]*\}/g, "") === "") out.anyKey.push(expr);
       else out.patterns.push({ node: expr, pattern });
+    } else if (op === ts.SyntaxKind.CommaToken || op === ts.SyntaxKind.EqualsToken) {
+      namedKeys(expr.right, out);
+    } else if (op === ts.SyntaxKind.PlusEqualsToken || op === ts.SyntaxKind.QuestionQuestionEqualsToken || op === ts.SyntaxKind.BarBarEqualsToken || op === ts.SyntaxKind.AmpersandAmpersandEqualsToken) {
+      out.anyKey.push(expr);
     }
-  } else if (
-    ts.isIdentifier(expr) ? expr.text !== "undefined" : ts.isPropertyAccessExpression(expr) || ts.isElementAccessExpression(expr) || ts.isCallExpression(expr) || ts.isAwaitExpression(expr)
-  ) {
+    // Every other operator gives a number or a yes/no.
+  } else if (!isNoText(expr)) {
     out.anyKey.push(expr);
   }
-  // A number, an object or a function is not a key: this is some other t().
 }
+
+/** A number, an object or a function is not a key: this is some other t(). What is not surely one of these can be a key. */
+const NO_TEXT = new Set([
+  ts.SyntaxKind.NumericLiteral,
+  ts.SyntaxKind.BigIntLiteral,
+  ts.SyntaxKind.RegularExpressionLiteral,
+  ts.SyntaxKind.ObjectLiteralExpression,
+  ts.SyntaxKind.ArrayLiteralExpression,
+  ts.SyntaxKind.ArrowFunction,
+  ts.SyntaxKind.FunctionExpression,
+  ts.SyntaxKind.ClassExpression,
+  ts.SyntaxKind.NewExpression,
+  ts.SyntaxKind.JsxElement,
+  ts.SyntaxKind.JsxSelfClosingElement,
+  ts.SyntaxKind.JsxFragment,
+  ts.SyntaxKind.PrefixUnaryExpression,
+  ts.SyntaxKind.PostfixUnaryExpression,
+  ts.SyntaxKind.DeleteExpression,
+  ts.SyntaxKind.VoidExpression,
+  ts.SyntaxKind.TrueKeyword,
+  ts.SyntaxKind.FalseKeyword,
+  ts.SyntaxKind.NullKeyword,
+]);
+const isNoText = (expr: ts.Expression): boolean => NO_TEXT.has(expr.kind) || (ts.isIdentifier(expr) && expr.text === "undefined");
 
 function concatPattern(expr: ts.Expression): string {
   if (ts.isParenthesizedExpression(expr)) return concatPattern(expr.expression);
@@ -75,17 +101,37 @@ function concatPattern(expr: ts.Expression): string {
   return "${x}";
 }
 
-/** A function this file writes itself under the translator's name (`const t = (x) => ...`) is not a translator. */
-function isOwnFunction(sourceFile: ts.SourceFile, name: string): boolean {
-  let own = false;
+/** The function `name` stands for at this call, or null: a parameter, an import, something else, or not in this file. */
+function ownFunction(call: ts.Node, name: string): ts.SignatureDeclaration | null {
+  const names = (binding: ts.BindingName): boolean => (ts.isIdentifier(binding) ? binding.text === name : binding.elements.some((e) => !ts.isOmittedExpression(e) && names(e.name)));
+  for (let scope: ts.Node | undefined = call.parent; scope; scope = scope.parent) {
+    if (ts.isFunctionLike(scope) && scope.parameters.some((p) => names(p.name))) return null;
+    if (!ts.isBlock(scope) && !ts.isSourceFile(scope) && !ts.isModuleBlock(scope) && !ts.isCaseOrDefaultClause(scope)) continue;
+    for (const statement of scope.statements) {
+      if (ts.isFunctionDeclaration(statement) && statement.name?.text === name) return statement;
+      if (!ts.isVariableStatement(statement)) continue;
+      const declared = statement.declarationList.declarations.find((d) => names(d.name));
+      if (declared) return declared.initializer && (ts.isArrowFunction(declared.initializer) || ts.isFunctionExpression(declared.initializer)) ? declared.initializer : null;
+    }
+  }
+  return null;
+}
+
+/**
+ * A function this file writes itself under the translator's name is not a translator: `const t = (x) => x * x`. One that
+ * hands what it gets to another call can be: `const t = (key) => lefine.translate(key)`.
+ */
+function isOwnFunction(call: ts.CallExpression, name: string): boolean {
+  const own = ownFunction(call, name);
+  if (!own) return false;
+  let handsOn = false;
   const look = (node: ts.Node): void => {
-    if (own) return;
-    if (ts.isFunctionDeclaration(node) && node.name?.text === name) own = true;
-    else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === name && node.initializer && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))) own = true;
+    if (handsOn) return;
+    if (ts.isCallExpression(node) && node.arguments.length > 0) handsOn = true;
     else ts.forEachChild(node, look);
   };
-  look(sourceFile);
-  return own;
+  look((own as ts.FunctionLikeDeclaration).body ?? own);
+  return !handsOn;
 }
 
 /**
@@ -157,7 +203,7 @@ export function checkTranslationFunction(
   }
 
   // t(item.key): no name to report, but a check for unused keys has to know that this call can read any of them
-  if (named.anyKey.length > 0 && (known || !isOwnFunction(ctx.sourceFile, bindingId))) {
+  if (named.anyKey.length > 0 && (known || !isOwnFunction(node, bindingId))) {
     if (ctx.stats) ctx.stats.dynamicKeys++;
     const text = node.getText().replace(/\s+/g, " ").slice(0, 80);
     issues.push({ ...at(firstArg), text, message: `Translation key worked out at run time: ${text}`, anyKey: true });

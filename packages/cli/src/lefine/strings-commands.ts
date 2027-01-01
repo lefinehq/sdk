@@ -23,7 +23,7 @@ import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
 import { githubActionsAuth } from "./github-oidc.js";
 import { previewKeeping, refusal, replacedBy, replacedExactly, replacedKeys, replaceWarning, type Replaced } from "./keep-existing.js";
 import { notLiveJson, notLiveLines } from "./not-live.js";
-import { apart, namesIn, type Part, parts, previewTogether, together, withoutAlone } from "./push-parts.js";
+import { apart, EVERY_NAMESPACE, namesIn, type Part, parts, previewTogether, together, withoutAlone } from "./push-parts.js";
 import { rerunWith } from "./rerun.js";
 import { safeText } from "./safe-text.js";
 import { detectBinding, fetchSourceKeys, renderStringsTypes, type TypesBinding } from "./strings-types.js";
@@ -424,6 +424,8 @@ function importInputs(session: Session, { source, other, state }: PushFile, opti
   if (same && other) throw new Error(`--include-same works with JSON files. ${path(source.path)} is another format: push it without the option, then save those texts in Lefine.`);
   const inputs = other ? [other] : [];
   for (const [namespace, value] of Object.entries(source.messages)) {
+    // The name of an import that holds many: as a namespace of its own it would be split again and again.
+    if (namespace === EVERY_NAMESPACE) throw new Error(`${path(source.path)}: "${EVERY_NAMESPACE}" cannot be the name of a namespace.`);
     if (!value || typeof value !== "object" || Array.isArray(value)) {
       throw new Error(`${path(source.path)}: "${namespace}" must be an object of keys (the file is { namespace: { key: text } }).`);
     }

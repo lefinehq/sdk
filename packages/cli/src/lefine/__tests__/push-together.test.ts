@@ -257,6 +257,14 @@ describe("many namespaces", () => {
     expect(texts["c.x"]).toEqual({ en: "Three", de: "Drei" });
   });
 
+  it('a namespace called "*" is an error, not a push without end', async () => {
+    // A server that refuses the name: each round split the same part into itself.
+    every = false;
+    file("en", { ...EN, "*": { x: "Four" } });
+    await expect(push()).rejects.toThrow("exit:1");
+    expect(calls.filter((c) => c.name.startsWith("strings.import."))).toEqual([]);
+  });
+
   it("without --yes each namespace is asked about on its own", async () => {
     file("en", EN);
     const asked: string[] = [];

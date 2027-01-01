@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Issue } from "../../analyzer/types.js";
@@ -324,6 +324,33 @@ describe("a key the code uses is never called unused", () => {
     file("src/rest.tsx", REST);
     file("src/menu.tsx", "export function Menu() {\n  const = {{{;\n}\n");
     await refuses("src/menu.tsx:2 syntax error");
+  });
+
+  it("a link to a folder outside the project is not followed, and said; one inside is read, and a circle ends", async () => {
+    file("src/rest.tsx", REST);
+    const outside = mkdtempSync(join(tmpdir(), "lefine-outside-"));
+    try {
+      symlinkSync(outside, join(dir, "src/shared"));
+      await refuses("src/shared");
+      rmSync(join(dir, "src/shared"));
+
+      // A file with no code in its name's end blocks nothing; a linked text file is read.
+      writeFileSync(join(outside, "AGENTS.md"), "no names");
+      symlinkSync(join(outside, "AGENTS.md"), join(dir, "CLAUDE.md"));
+      file("shared/menu.tsx", "export function Menu({ id }) {\n  const t = useStrings();\n  return t(id);\n}\n");
+      symlinkSync(join(dir, "src"), join(dir, "src/again"));
+      expect(names((await unusedJson()).unused)).toEqual(["nav.old"]);
+      symlinkSync(join(dir, "shared"), join(dir, "src/shared"));
+      expect(await unusedJson()).toMatchObject({ unusedTotal: 0, notSureTotal: 1, unread: [], skipped: ["src/shared/menu.tsx:3 t(id)"] });
+    } finally {
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it("a big file and a very long line name keys too", async () => {
+    file("src/rest.tsx", REST);
+    file("public/app.js", `${"x".repeat(1_500_000)};t("nav.old");`);
+    expect(await unusedJson()).toMatchObject({ unusedTotal: 0, notSureTotal: 1, unread: [] });
   });
 
   it("no code at all (the wrong folder): no key is unused", async () => {
