@@ -76,3 +76,8 @@ graphify-out/
 # Agent scratch working files (local only)
 .scratch_ctx/
 .gstack/
+
+# Swift (root Package.swift, code in packages/swift)
+/.build/
+/.swiftpm/
+/Package.resolved

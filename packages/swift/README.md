@@ -8,6 +8,17 @@ No dependencies, no swizzling. iOS 17+ / macOS 14+.
 - **A miss falls back to `Bundle.main`**, your app's own compiled `Localizable.xcstrings`.
 - **Plurals by CLDR** (ICU from the edge, `.stringsdict` from the bundle), Apple placeholders as written.
 
+## Install
+
+Swift Package Manager, from the repo root (the manifest is `Package.swift` there):
+
+```swift
+.package(url: "https://github.com/lefinehq/sdk", from: "0.1.0")   // product "Lefine"
+```
+
+In Xcode: File > Add Package Dependencies, `https://github.com/lefinehq/sdk`. Until the first Swift release is tagged
+(a plain `0.1.0` tag; the JS packages use `name@version` tags, which SPM ignores), use `branch: "main"`.
+
 ## Setup (5 lines)
 
 ```swift
@@ -81,8 +92,8 @@ sends now (if allowed); `store.stopAnalytics()` stops for this launch. Rememberi
 
 Targets: Wordigo (macOS), WordigoPhone (iOS), WordigoKeyboard + WordigoAction (extensions), WordigoCore (framework).
 
-1. **Add the package** as a local package in `project.yml` and link `Lefine` to WordigoCore (or to each target).
-   Remote SwiftPM needs a `Package.swift` at the repo root or a mirror repo; not decided, not published.
+1. **Add the package** (`https://github.com/lefinehq/sdk`, see Install) in `project.yml` and link `Lefine` to WordigoCore
+   (or to each target).
 2. **Strings stay Apple-native** (research decision 8). Add `Localizable.xcstrings` to WordigoCore; keep literals as
    `Text("...")` so Xcode extracts them; dynamic strings become `String(localized:)`. Push the catalog with the Lefine
    CLI. Do not hide keys behind a custom `t()`.
@@ -111,7 +122,10 @@ Not proven: the same inside an iOS keyboard extension.
 
 ## Tests
 
+From the repo root:
+
 ```sh
-swift test                                                  # 41 unit tests, a fake edge
+swift test                                                  # unit tests, a fake edge
 LEFINE_LIVE_WORKSPACE=ws_... LEFINE_LIVE_APP=app_... swift test --filter LiveEdge   # cdn.lefine.ai
+packages/swift/scripts/check-spm-install.sh                 # a fresh app installs the committed HEAD by git URL
 ```
