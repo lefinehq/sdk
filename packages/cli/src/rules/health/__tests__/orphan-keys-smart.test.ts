@@ -85,6 +85,12 @@ describe("orphan-keys: what it is not sure about", () => {
     expect(result[0].message).toBe("Not sure if 4 keys are used: the code works out a key's name at run time (src/a.tsx:3 t(item.key))");
   });
 
+  it("a part of the code was not read: one info line that says what, no list", () => {
+    const result = orphanKeysRule.run(ctx({ ...used, unread: ["src/b.tsx"] }));
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({ severity: "info", message: "Not sure if 4 keys are used: the scan could not read all of the code (src/b.tsx)" });
+  });
+
   it("t(item.key) under a known namespace is about that namespace only", () => {
     const result = orphanKeysRule.run(ctx({ ...used, allIssues: [{ ...base, text: "t(item.key)", anyKey: true, bindingType: "bound-scoped", namespace: "pricing" }] }));
     expect(result.map((d) => d.key)).toEqual(["faq.general", "faq.contact"]);

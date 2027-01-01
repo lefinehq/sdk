@@ -91,7 +91,7 @@ Runs the server checks (placeholders, ICU plurals, markup) and scans your code f
 lefine strings unused
 lefine strings missing
 ```
-`unused` lists keys in Lefine that your code never uses. `--ci` exits 1 when there is one, `--delete` removes them after a person approves it in Lefine. `missing` lists names in your code that have no key in Lefine. A text in an object that can be a key or a plain text is "not sure", and does not change the exit code. Both take `--namespace <name>`.
+`unused` lists keys in Lefine that your code never uses. `--ci` exits 1 when there is one, `--delete` removes them after a person approves it in Lefine. When a file or folder cannot be read, or a file has a syntax error, it says which one, lists no key as unused and deletes nothing. `missing` lists names in your code that have no key in Lefine. A text in an object that can be a key or a plain text is "not sure", and does not change the exit code. Both take `--namespace <name>`.
 
 ```sh
 lefine strings publish

@@ -88,6 +88,8 @@ export interface HealthRuleContext {
   localeFilePaths?: Record<string, string>;
   /** All issues from code analysis (for dynamic pattern + namespace matching) */
   allIssues?: Issue[];
+  /** What the code analysis could not read: with one of these, no key is surely unused */
+  unread?: string[];
   /** A server or CDN compares the keys with the code (orphan-keys skips when true to avoid duplication with unused-remote-key) */
   syncAvailable?: boolean;
 }

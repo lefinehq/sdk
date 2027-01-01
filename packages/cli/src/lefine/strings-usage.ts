@@ -5,11 +5,13 @@
  */
 
 import { relative } from "node:path";
+import { matchDynamicPattern } from "../analyzer/dynamic-matcher.js";
 import type { Issue } from "../analyzer/types.js";
+import { NO_CODE, syntaxErrorAt, unreadAt } from "../analyzer/unread.js";
 import { bold, cyan, dim, green, red, yellow } from "../utils/colors.js";
 import { fail, openInBrowser, out } from "./auth-commands.js";
 import { callWithApproval, type OpClient } from "./client.js";
-import { endsWithName, isMentioned, MAYBE_MISSING_HELP, maybeMissingMessage, NOT_SURE_HELP, notSureMessage, quotedTextsIn } from "../utils/key-mentions.js";
+import { endsWithName, isMentioned, MAYBE_MISSING_HELP, maybeMissingMessage, NOT_SURE_HELP, notReadMessage, notSureMessage, quotedTextsIn, unreadMessage } from "../utils/key-mentions.js";
 import { confirmOrExplain, loadAnalyzer, openSession, resolveTarget, type Ask, type StringsOptions } from "./strings-commands.js";
 import { rerunWith } from "./rerun.js";
 import { safeText as s } from "./safe-text.js";
@@ -30,6 +32,8 @@ export interface UsageQuery {
   skipped: string[];
   /** Names from `{ label: "Acme" }` that no t("...") says, with the text that stands there: a key or a plain text. */
   labels: Array<{ name: string; text: string }>;
+  /** The names worked out at run time as the code has them, `plans.${id}.name`: here the run-time part can hold dots. */
+  wide: string[];
   /** The first call that could read such a name: t(item.label), also under a known namespace. None: the labels are plain texts. */
   reader?: string;
 }
@@ -49,6 +53,8 @@ export interface SettledUsage extends KeyUsage {
   notSure: KeyUsage["unused"];
   /** Texts like `{ label: "acme" }` with no key in Lefine: plain texts, or keys that are missing. Not in `missing`. */
   maybeMissing: string[];
+  /** What the scan could not read or only read in part. While there is one, no key is surely unused. */
+  unread: string[];
 }
 
 /** `plans.${id}.name` → `plans.*.name`; null when nothing but `*` and dots is left (it would match every key). */
@@ -70,6 +76,7 @@ export function usageQuery(issues: Issue[], rootDir?: string): UsageQuery {
   const guesses = new Set<string>();
   const skipped = new Set<string>();
   const labels = new Map<string, string>();
+  const wide = new Set<string>();
   let reader: string | undefined;
   const fits = (p: string) => p.length <= USAGE_LIMITS.patternChars && (p.match(/\*/g) ?? []).length <= USAGE_LIMITS.patternStars;
   for (const issue of issues) {
@@ -85,6 +92,9 @@ export function usageQuery(issues: Issue[], rootDir?: string): UsageQuery {
       const raw = issue.pattern ?? issue.key ?? "";
       const p = toPattern(raw);
       if (p && fits(p)) {
+        // A bound translator reads its own namespace only, and that one is a prefix already.
+        if (!bound) wide.add(raw);
+        if (issue.bindingType === "unknown-scoped") wide.add(`\${any}.${raw}`);
         const starts = issue.bindingType === "unknown-scoped" ? ["", "*."] : [""];
         const ends = p.endsWith("*") ? ["", ".*", ".*.*"] : [""];
         for (const start of starts) for (const end of ends) if (fits(start + p + end)) patterns.add(start + p + end);
@@ -100,7 +110,7 @@ export function usageQuery(issues: Issue[], rootDir?: string): UsageQuery {
   for (const name of codeKeys) guesses.delete(name);
   for (const name of [...codeKeys, ...guesses]) labels.delete(name);
   // The guesses and the labels go as names too: the server finds `title` in every namespace without a pattern per name.
-  return { codeKeys: [...codeKeys, ...guesses, ...labels.keys()], patterns: [...patterns], prefixes: [...prefixes], loose: [...loose], guesses: [...guesses], skipped: [...skipped], labels: [...labels].map(([name, text]) => ({ name, text })), ...(reader ? { reader } : {}) };
+  return { codeKeys: [...codeKeys, ...guesses, ...labels.keys()], patterns: [...patterns], prefixes: [...prefixes], loose: [...loose], guesses: [...guesses], skipped: [...skipped], labels: [...labels].map(([name, text]) => ({ name, text })), wide: [...wide], ...(reader ? { reader } : {}) };
 }
 
 function checkLimits(q: UsageQuery): void {
@@ -134,11 +144,12 @@ async function compared(ops: OpClient, appId: string, q: UsageQuery, namespace?:
 }
 
 /**
- * The comparison, and then what the server cannot know: a loose name ends some key's full name, a key's name stands in
- * quotes in a file the scan does not read, or the code reads a key by a name it works out. Those keys are used or "not
- * sure", never unused: a person deletes what this calls unused.
+ * The comparison, and then what the server cannot know: a loose name ends some key's full name, the run-time part of a
+ * name holds dots (the server's `*` never does), a key's name stands in quotes in a file the scan does not read, the code
+ * reads a key by a name it works out, or a part of the code could not be read. Those keys are used or "not sure", never
+ * unused: a person deletes what this calls unused.
  */
-export async function keyUsage(ops: OpClient, appId: string, q: UsageQuery, rootDir: string, namespace?: string): Promise<SettledUsage> {
+export async function keyUsage(ops: OpClient, appId: string, q: UsageQuery, rootDir: string, namespace?: string, notScanned: readonly string[] = []): Promise<SettledUsage> {
   const found = await compared(ops, appId, q, namespace);
   const labels = new Map(q.labels.map((l) => [l.name, l.text]));
   const guesses = new Set([...q.guesses, ...labels.keys()]);
@@ -146,15 +157,21 @@ export async function keyUsage(ops: OpClient, appId: string, q: UsageQuery, root
   // Without a call that reads a name from data they are plain texts, and so is one no key is called ("Better I18N", an address).
   const maybeMissing = q.reader ? found.missing.filter((m) => /^[\w-]+(?:[.:][\w-]+)*$/.test(labels.get(m) ?? "")) : [];
   const loose = new Set(q.loose);
-  const left = found.unused.filter((u) => !endsWithName(`${u.namespace}.${u.key}`, loose));
+  const byPattern = (u: { namespace: string; key: string }) => q.wide.some((p) => matchDynamicPattern(p, [u.key, `${u.namespace}.${u.key}`, `${u.namespace}:${u.key}`]).length > 0);
+  const left = found.unused.filter((u) => !endsWithName(`${u.namespace}.${u.key}`, loose) && !byPattern(u));
   const read = found.unused.length - left.length;
-  const settled = { ...found, used: found.used + read, missing, maybeMissing, missingTotal: found.missingTotal - (found.missing.length - missing.length) };
-  if (q.skipped.length > 0) return { ...settled, unused: [], unusedTotal: 0, notSure: left, notSureTotal: found.unusedTotal - read };
-  const quoted = left.length > 0 ? quotedTextsIn(rootDir) : new Set<string>();
+  const unread = new Set(notScanned);
+  const quoted = left.length > 0 ? quotedTextsIn(rootDir, (path) => unread.add(unreadAt(rootDir, path))) : new Set<string>();
+  const settled = { ...found, unread: [...unread], used: found.used + read, missing, maybeMissing, missingTotal: found.missingTotal - (found.missing.length - missing.length) };
+  if (q.skipped.length > 0 || unread.size > 0) return { ...settled, unused: [], unusedTotal: 0, notSure: left, notSureTotal: found.unusedTotal - read };
   const notSure = left.filter((u) => isMentioned(quoted, u.namespace, u.key));
   const unused = left.filter((u) => !notSure.includes(u));
   return { ...settled, unused, unusedTotal: found.unusedTotal - read - notSure.length, notSure, notSureTotal: notSure.length };
 }
+
+/** Why the rest is not sure. What was not read comes first: a person can fix that. */
+export const notSureReason = (usage: SettledUsage, q: UsageQuery): string =>
+  usage.unread.length > 0 ? notReadMessage(usage.notSureTotal, usage.unread) : notSureMessage(usage.notSureTotal, q.skipped[0]);
 
 export interface UsageOptions extends StringsOptions {
   namespace?: string;
@@ -172,31 +189,42 @@ export interface UsageDeps {
   now?: () => number;
   approvalWaitMs?: number;
   /** The scan, replaceable in tests: issues of the app's code. */
-  scan?: (rootDir: string, lint: Parameters<typeof scanCode>[1]) => Promise<{ issues: Issue[]; files: number }>;
+  scan?: (rootDir: string, lint: Parameters<typeof scanCode>[1]) => Promise<Scan>;
 }
 
-async function scanCode(rootDir: string, lint?: { include?: string[]; exclude?: string[] }, command = "lefine strings unused"): Promise<{ issues: Issue[]; files: number }> {
+interface Scan {
+  issues: Issue[];
+  files: number;
+  /** Files and folders the scan could not read, or only in part. */
+  unread?: string[];
+}
+
+/** The names the code reads. A file that is not read whole is in `unread`: the calls in it are not known. */
+export async function scanCode(rootDir: string, lint?: { include?: string[]; exclude?: string[] }, command = "lefine strings unused"): Promise<Scan & { unread: string[] }> {
   const { collectFiles, analyzeFile } = await loadAnalyzer(command);
-  const files = await collectFiles({ rootDir, include: lint?.include, exclude: lint?.exclude });
+  const unread: string[] = [];
+  const files = await collectFiles({ rootDir, include: lint?.include, exclude: lint?.exclude, onUnread: (path) => unread.push(unreadAt(rootDir, path)) });
   const issues: Issue[] = [];
   for (const file of files) {
     try {
-      const { issues: found } = await analyzeFile(file, lint as never, false);
+      const { issues: found, syntaxError } = await analyzeFile(file, lint as never, false);
+      if (syntaxError) unread.push(syntaxErrorAt(rootDir, file, syntaxError));
       issues.push(...found.filter((i) => i.type === "string-variable" && i.severity === "info"));
     } catch {
-      /* a file that does not parse names no key */
+      unread.push(unreadAt(rootDir, file));
     }
   }
-  return { issues, files: files.length };
+  if (files.length === 0 && unread.length === 0) unread.push(NO_CODE);
+  return { issues, files: files.length, unread };
 }
 
 async function run(kind: "unused" | "missing", options: UsageOptions, deps: UsageDeps) {
   const target = await resolveTarget(options);
   const session = await openSession(options, target);
   const scan = deps.scan ?? ((dir, lint) => scanCode(dir, lint, `lefine strings ${kind}`));
-  const { issues, files } = await scan(target.rootDir, target.context?.lint);
+  const { issues, files, unread } = await scan(target.rootDir, target.context?.lint);
   const q = usageQuery(issues, target.rootDir);
-  const usage = await keyUsage(session.ops, session.appId, q, target.rootDir, options.namespace);
+  const usage = await keyUsage(session.ops, session.appId, q, target.rootDir, options.namespace, unread);
   return { target, session, usage, q, files };
 }
 
@@ -215,7 +243,7 @@ export async function stringsUnusedCommand(options: UsageOptions, deps: UsageDep
         for (const u of usage.unused) console.log(`    ${cyan(s(u.namespace))}${dim(".")}${s(u.key)}`);
       } else if (usage.notSureTotal === 0) console.log(`  ${green("✓")} Every key of ${bold(s(session.app.name))} is used (${usage.keys} keys, ${files} files).`);
       if (usage.notSureTotal > 0) {
-        console.log(yellow(`  ${s(notSureMessage(usage.notSureTotal, q.skipped[0]))}. ${NOT_SURE_HELP}${options.delete ? ", so --delete leaves them" : ""}:`));
+        console.log(yellow(`  ${s(notSureReason(usage, q))}. ${NOT_SURE_HELP}${options.delete ? ", so --delete leaves them" : ""}:`));
         for (const u of usage.notSure.slice(0, 20)) console.log(dim(`    ${s(u.namespace)}.${s(u.key)}`));
         if (usage.notSureTotal > 20) console.log(dim(`    and ${usage.notSureTotal - 20} more (--json lists them)`));
       }
@@ -263,14 +291,16 @@ export async function stringsUnusedCommand(options: UsageOptions, deps: UsageDep
 export async function stringsMissingCommand(options: UsageOptions, deps: UsageDeps = {}): Promise<void> {
   try {
     const { session, usage, q, files } = await run("missing", options, deps);
-    out(options.json, { missingTotal: usage.missingTotal, missing: usage.missing, notSure: usage.maybeMissing, keys: usage.keys }, () => {
+    out(options.json, { missingTotal: usage.missingTotal, missing: usage.missing, notSure: usage.maybeMissing, keys: usage.keys, unread: usage.unread }, () => {
       console.log();
-      if (usage.missingTotal === 0) console.log(`  ${green("✓")} Every key the code names exists in ${bold(s(session.app.name))} (${files} files).`);
+      if (usage.missingTotal === 0 && usage.unread.length > 0) console.log(`  No missing key in the code the scan could read (${files} files).`);
+      else if (usage.missingTotal === 0) console.log(`  ${green("✓")} Every key the code names exists in ${bold(s(session.app.name))} (${files} files).`);
       else {
         console.log(`  ${bold(String(usage.missingTotal))} names in the code have no key in Lefine, so users see the raw name${listedNote(usage.missing.length, usage.missingTotal)}:`);
         for (const m of usage.missing) console.log(`    ${red("-")} ${s(m)}`);
         console.log(dim("    Add them with `lefine strings push`, or in Lefine."));
       }
+      if (usage.unread.length > 0) console.log(yellow(`  This list can be incomplete: ${s(unreadMessage(usage.unread))}.`));
       if (usage.maybeMissing.length > 0) console.log(yellow(`  ${s(maybeMissingMessage(usage.maybeMissing, q.reader))}. ${MAYBE_MISSING_HELP}`));
       console.log();
     });

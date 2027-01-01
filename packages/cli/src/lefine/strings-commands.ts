@@ -10,11 +10,13 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join, resolve } from "node:path";
 import { confirm } from "@inquirer/prompts";
 import type { Issue, ProjectContext } from "../analyzer/types.js";
+import { syntaxErrorAt, unreadAt } from "../analyzer/unread.js";
 import { pullCommand } from "../commands/pull.js";
 import { detectProjectContext } from "../context/detector.js";
 import { bold, cyan, dim, green, red, yellow } from "../utils/colors.js";
 import { getSummary } from "../utils/key-comparison.js";
 import type { RemoteTranslations } from "../utils/json-keys.js";
+import { unreadMessage } from "../utils/key-mentions.js";
 import { fail, openInBrowser, out, type GlobalOptions } from "./auth-commands.js";
 import { callWithApproval, LefineError, createOpClient, getMe, type OpClient } from "./client.js";
 import { DEFAULT_CDN_URL, resolveLefineAuth } from "./credentials.js";
@@ -725,18 +727,21 @@ export async function stringsCheckCommand(options: CheckStringsOptions): Promise
     // Local scan: keys the code uses that the source file does not have. Loaded here, not at start:
     // it needs TypeScript, which the lefine package only has as an optional peer.
     const { collectFiles, analyzeFile } = await loadAnalyzer();
+    const unread: string[] = [];
     const files = await collectFiles({
       rootDir: target.rootDir,
       include: target.context?.lint?.include,
       exclude: target.context?.lint?.exclude,
+      onUnread: (path) => unread.push(unreadAt(target.rootDir, path)),
     });
     const issues: Issue[] = [];
     for (const file of files) {
       try {
-        const { issues: found } = await analyzeFile(file, target.context?.lint, false);
+        const { issues: found, syntaxError } = await analyzeFile(file, target.context?.lint, false);
+        if (syntaxError) unread.push(syntaxErrorAt(target.rootDir, file, syntaxError));
         issues.push(...found.filter((i) => i.type === "string-variable" && i.severity === "info"));
       } catch {
-        /* a file that does not parse is not a string problem */
+        unread.push(unreadAt(target.rootDir, file)); // not a string problem: said, and the exit code stays
       }
     }
     const source = readSource(target, options);
@@ -755,8 +760,9 @@ export async function stringsCheckCommand(options: CheckStringsOptions): Promise
     const byKey = new Map<string, Problem[]>();
     for (const p of problems) byKey.set(p.key, [...(byKey.get(p.key) ?? []), p]);
 
-    out(options.json, { problems, ok: problems.length === 0 }, () => {
+    out(options.json, { problems, ok: problems.length === 0, unread }, () => {
       console.log();
+      if (unread.length > 0) console.log(yellow(`  This check can miss something: ${s(unreadMessage(unread))}.`));
       if (problems.length === 0) {
         console.log(`  ${green("✓")} No problems. Checked ${plural(files.length, "file")} and the server rules.`);
       } else {

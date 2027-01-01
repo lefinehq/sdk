@@ -86,7 +86,7 @@ export async function analyzeFile(
   config?: LintConfig,
   verbose?: boolean,
   options?: AnalyzeOptions,
-): Promise<{ issues: Issue[]; stats: AnalyzerStats }> {
+): Promise<{ issues: Issue[]; stats: AnalyzerStats; syntaxError?: number }> {
   const sourceText = readFileSync(filePath, "utf-8");
   return analyzeSourceText(sourceText, filePath, config, verbose, options);
 }
@@ -135,7 +135,7 @@ export function analyzeSourceText(
   config?: LintConfig,
   verbose?: boolean,
   options: AnalyzeOptions = {},
-): { issues: Issue[]; stats: AnalyzerStats } {
+): { issues: Issue[]; stats: AnalyzerStats; syntaxError?: number } {
   const sourceFile = ts.createSourceFile(
     filePath,
     sourceText,
@@ -545,7 +545,17 @@ export function analyzeSourceText(
     );
   }
 
-  return { issues: filtered, stats };
+  const syntaxError = syntaxErrorLine(sourceFile);
+  return { issues: filtered, stats, ...(syntaxError ? { syntaxError } : {}) };
+}
+
+/**
+ * The line of the first syntax error. TypeScript does not throw on one: it gives the part it understood, so a t() call
+ * can be missing from the issues. `parseDiagnostics` is on every source file, but not in TypeScript's public types.
+ */
+function syntaxErrorLine(sourceFile: ts.SourceFile): number | undefined {
+  const first = (sourceFile as unknown as { parseDiagnostics?: ts.DiagnosticWithLocation[] }).parseDiagnostics?.[0];
+  return first ? sourceFile.getLineAndCharacterOfPosition(first.start).line + 1 : undefined;
 }
 
 /**

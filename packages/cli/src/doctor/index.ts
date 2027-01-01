@@ -18,6 +18,7 @@ import { runSyncText, type ExecDeps } from "../utils/safe-exec.js";
 import { collectFiles } from "../analyzer/file-collector.js";
 import { analyzeFile } from "../analyzer/index.js";
 import type { Issue, LintConfig } from "../analyzer/types.js";
+import { NO_CODE, syntaxErrorAt, unreadAt } from "../analyzer/unread.js";
 import { detectProjectContext } from "../context/detector.js";
 import { RULE_CATEGORY_MAP, RULE_HELP_MAP } from "../rules/categories.js";
 import { healthRules } from "../rules/health/index.js";
@@ -55,8 +56,8 @@ export interface DoctorOptions {
   keysComparedElsewhere?: boolean;
   /** Also report likely texts as "info" (rules/code/likely-text.ts). They never lower the score. */
   likelyText?: boolean;
-  /** Gets every issue the code analysis found (the lefine CLI sends the keys to its server). Not in the report. */
-  onIssues?: (issues: Issue[]) => void;
+  /** Gets every issue the code analysis found (the lefine CLI sends the keys to its server). `unread`: what it could not read. Not in the report. */
+  onIssues?: (issues: Issue[], unread: string[]) => void;
 }
 
 export interface DoctorReport {
@@ -112,6 +113,7 @@ export async function diagnose(
   let filesScanned = 0;
   const codeKeys = new Set<string>();
   let allIssues: Issue[] = [];
+  let unread: string[] = [];
 
   if (!options.skipCode) {
     const result = await runCodeAnalysis(
@@ -124,7 +126,8 @@ export async function diagnose(
     for (const key of result.keys) codeKeys.add(key);
     filesScanned = result.fileCount;
     allIssues = result.allIssues;
-    options.onIssues?.(allIssues);
+    unread = result.unread;
+    options.onIssues?.(allIssues, unread);
   }
 
   // 3. Sync analysis (remote CDN comparison) — run BEFORE health rules
@@ -158,6 +161,7 @@ export async function diagnose(
       syncAvailable,
       options.verbose,
       !options.skipRemote,
+      unread,
     );
     diagnostics.push(...healthResult.diagnostics);
     keysChecked = healthResult.keysChecked;
@@ -217,11 +221,14 @@ async function runCodeAnalysis(
   keys: string[];
   fileCount: number;
   allIssues: Issue[];
+  unread: string[];
 }> {
+  const unread: string[] = [];
   const files = await collectFiles({
     rootDir: directory,
     include: lintConfig?.include,
     exclude: lintConfig?.exclude,
+    onUnread: (path) => unread.push(unreadAt(directory, path)),
   });
   const codeDiagnostics: I18nDiagnostic[] = [];
   const keys: string[] = [];
@@ -229,7 +236,8 @@ async function runCodeAnalysis(
 
   for (const file of files) {
     try {
-      const { issues } = await analyzeFile(file, lintConfig, verbose, { likelyText });
+      const { issues, syntaxError } = await analyzeFile(file, lintConfig, verbose, { likelyText });
+      if (syntaxError) unread.push(syntaxErrorAt(directory, file, syntaxError));
 
       for (const issue of issues) {
         allIssues.push(issue);
@@ -245,11 +253,12 @@ async function runCodeAnalysis(
         }
       }
     } catch {
-      // Skip files that can't be analyzed
+      unread.push(unreadAt(directory, file));
     }
   }
 
-  return { codeDiagnostics, keys, fileCount: files.length, allIssues };
+  if (files.length === 0 && unread.length === 0) unread.push(NO_CODE);
+  return { codeDiagnostics, keys, fileCount: files.length, allIssues, unread };
 }
 
 // ── Health Analysis Pipeline ────────────────────────────────────────
@@ -263,6 +272,7 @@ async function runHealthAnalysis(
   verbose?: boolean,
   /** May read the project's CDN for its locale files. */
   remote = true,
+  unread: string[] = [],
 ): Promise<{
   diagnostics: I18nDiagnostic[];
   keysChecked: number;
@@ -337,6 +347,7 @@ async function runHealthAnalysis(
     projectContext: context,
     localeFilePaths,
     allIssues,
+    unread,
     syncAvailable,
   };
 

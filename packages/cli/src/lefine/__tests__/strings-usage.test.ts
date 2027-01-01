@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Issue } from "../../analyzer/types.js";
@@ -31,15 +31,18 @@ const KEYS = [
   { keyId: "key_4", namespace: "footer", key: "links.a" },
   { keyId: "key_5", namespace: "footer", key: "links.b" },
 ];
+/** Keys one test adds to the app. */
+let more: typeof KEYS = [];
 function usage(input: { codeKeys: string[]; patterns: string[]; prefixes: string[] }) {
+  const all = [...KEYS, ...more];
   const full = (k: (typeof KEYS)[number]) => `${k.namespace}.${k.key}`;
   const match = (p: string, name: string) => new RegExp(`^${p.split("*").map((x) => x.replace(/[.]/g, "\\.")).join("[^.]+")}$`).test(name);
-  const used = KEYS.filter(
+  const used = all.filter(
     (k) => input.codeKeys.some((c) => c === full(k) || c === k.key) || input.patterns.some((p) => match(p, full(k))) || input.prefixes.some((p) => full(k).startsWith(`${p}.`) || k.namespace === p),
   );
-  const unused = KEYS.filter((k) => !used.includes(k));
-  const missing = input.codeKeys.filter((c) => !KEYS.some((k) => c === full(k) || c === k.key));
-  return { keys: KEYS.length, used: used.length, unusedTotal: unused.length, unused, missingTotal: missing.length, missing };
+  const unused = all.filter((k) => !used.includes(k));
+  const missing = input.codeKeys.filter((c) => !all.some((k) => c === full(k) || c === k.key));
+  return { keys: all.length, used: used.length, unusedTotal: unused.length, unused, missingTotal: missing.length, missing };
 }
 
 function server() {
@@ -82,6 +85,7 @@ beforeEach(() => {
   process.env.LEFINE_API_URL = "http://api.test";
   logs = [];
   calls = [];
+  more = [];
   approvalAnswers = ["approved"];
   console.log = (...a: unknown[]) => void logs.push(a.join(" ").replace(/\u001b\[[0-9;]*m/g, ""));
   console.error = (...a: unknown[]) => void logs.push(a.join(" ").replace(/\u001b\[[0-9;]*m/g, ""));
@@ -267,6 +271,91 @@ describe("a key the code uses is never called unused", () => {
     file("node_modules/x/index.js", 'export default "nav.old";');
     expect(names((await unusedJson()).unused)).toEqual(["nav.old"]);
   });
+
+  it("a run-time part in the middle of a name can hold dots: id = \"pro.us\"", async () => {
+    more = [{ keyId: "key_6", namespace: "plans", key: "pro.us.name" }, { keyId: "key_7", namespace: "plans", key: "pro.us.price" }];
+    file("src/rest.tsx", REST);
+    const json = await unusedJson();
+    expect(names(json.unused)).toEqual(["nav.old", "plans.pro.us.price"]);
+    expect(json).toMatchObject({ used: 5, unusedTotal: 2, notSureTotal: 0 });
+    // Under a namespace the scan does not know: `*.pro.${x}.price` too.
+    file("src/price.tsx", "export function Price({ namespace, x }) {\n  const t = useStrings(namespace);\n  return t(`pro.${x}.price`);\n}\n");
+    expect(names((await unusedJson()).unused)).toEqual(["nav.old"]);
+  });
+
+  /** nav.old is unused, and a part of the code is not read: nothing is offered, nothing is deleted, and it says what. */
+  const refuses = async (where: string) => {
+    expect(await unusedJson()).toMatchObject({ unusedTotal: 0, unused: [], notSureTotal: 1, unread: [where] });
+    for (const extra of [{}, { approval: "apr_1" }]) {
+      logs = [];
+      calls = [];
+      await stringsUnusedCommand({ ...opts, delete: true, yes: true, ...extra });
+      expect(text()).toContain(`Not sure if 1 key is used: the scan could not read all of the code (${where}). Keep them.`);
+      expect(text()).not.toContain("is used (");
+      expect(calls.some((c) => c.name === "strings.keys.delete")).toBe(false);
+    }
+  };
+  // root reads everything, so a file it may not read cannot be made.
+  const asPerson = process.getuid?.() === 0 || process.platform === "win32" ? it.skip : it;
+
+  asPerson("a file nobody can read: in the scan, or only in the search for quoted names", async () => {
+    file("src/rest.tsx", REST);
+    for (const path of ["src/menu.tsx", "lib/Menu.vue"]) {
+      file(path, 't("nav.old")');
+      chmodSync(join(dir, path), 0);
+      await refuses(path);
+      rmSync(join(dir, path));
+    }
+    expect(names((await unusedJson()).unused)).toEqual(["nav.old"]);
+  });
+
+  asPerson("a folder nobody can read", async () => {
+    file("src/rest.tsx", REST);
+    file("src/menu/menu.tsx", 't("nav.old")');
+    chmodSync(join(dir, "src/menu"), 0);
+    try {
+      await refuses("src/menu");
+    } finally {
+      chmodSync(join(dir, "src/menu"), 0o755);
+    }
+  });
+
+  it("a syntax error: TypeScript gives only the part it understood", async () => {
+    file("src/rest.tsx", REST);
+    file("src/menu.tsx", "export function Menu() {\n  const = {{{;\n}\n");
+    await refuses("src/menu.tsx:2 syntax error");
+  });
+
+  it("no code at all (the wrong folder): no key is unused", async () => {
+    const json = await unusedJson();
+    expect(json).toMatchObject({ unusedTotal: 0, unused: [], notSureTotal: 5, unread: ["no .ts, .tsx, .js or .jsx file found"] });
+  });
+
+  it("missing, check and doctor say it too", async () => {
+    file("src/rest.tsx", REST);
+    file("src/menu.tsx", "export function Menu() {\n  const = {{{;\n}\n");
+    file("locales/en.json", JSON.stringify({ nav: { home: "Home", old: "Old" }, plans: { pro: { name: "Pro" } }, footer: { links: { a: "A", b: "B" } } }));
+    const where = ["src/menu.tsx:2 syntax error"];
+    const first = () => JSON.parse(logs.find((l) => l.trimStart().startsWith("{"))!);
+
+    await stringsMissingCommand(opts);
+    expect(text()).toContain("This list can be incomplete: the scan could not read all of the code (src/menu.tsx:2 syntax error).");
+    expect(text()).not.toContain("Every key the code names exists");
+    logs = [];
+    await stringsMissingCommand({ ...opts, json: true });
+    expect(first()).toMatchObject({ missingTotal: 0, unread: where });
+
+    logs = [];
+    await stringsCheckCommand({ ...opts, json: true, file: join(dir, "locales/en.json") }).catch(() => {});
+    expect(first().unread).toEqual(where);
+
+    logs = [];
+    await lefineDoctorCommand({ ...opts, json: true, threshold: "0" });
+    const report = first();
+    expect(report).toMatchObject({ unusedTotal: 0, notSureTotal: 1, unread: where });
+    expect(report.diagnostics.filter((d: { rule: string }) => d.rule === "code-not-read")).toHaveLength(1);
+    expect(JSON.stringify(report)).not.toContain("--delete");
+  }, 30_000);
 
   it("doctor: the same answer, no points for it, and never the advice to remove what it is not sure about", async () => {
     file("src/rest.tsx", REST);

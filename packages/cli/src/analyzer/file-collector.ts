@@ -13,6 +13,8 @@ export interface CollectOptions {
   exclude?: string[];
   extensions?: string[];
   staged?: boolean;
+  /** Told about each folder that cannot be read: its files are not in the list. */
+  onUnread?: (path: string) => void;
 }
 
 const DEFAULT_INCLUDE = ["src", "app", "components", "pages"];
@@ -81,6 +83,7 @@ export async function collectFiles(options: CollectOptions): Promise<string[]> {
       excludeSet,
       extensions,
       globPatterns,
+      options.onUnread,
     );
   }
 
@@ -94,6 +97,7 @@ function collectFromDir(
   excludeSet: Set<string>,
   extensions: string[],
   globPatterns: string[] = [],
+  onUnread?: (path: string) => void,
 ): void {
   try {
     const entries = readdirSync(dir, { withFileTypes: true });
@@ -113,6 +117,7 @@ function collectFromDir(
           excludeSet,
           extensions,
           globPatterns,
+          onUnread,
         );
       } else if (entry.isFile()) {
         const ext = entry.name.slice(entry.name.lastIndexOf("."));
@@ -124,7 +129,8 @@ function collectFromDir(
       }
     }
   } catch {
-    // Ignore permission errors
+    // A folder nobody can read does not stop the scan
+    onUnread?.(dir);
   }
 }
 

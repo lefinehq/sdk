@@ -12,7 +12,8 @@
  * - A translator whose namespace the scan cannot see (`useStrings(namespace)`): t("title") reads `<any>.title`
  *
  * What it is not sure about it does not call unused: a key whose name stands in quotes somewhere in the project, and
- * every key once the code asks for one by a name it works out at run time (`t(item.key)`). That is one info line.
+ * every key once the code asks for one by a name it works out at run time (`t(item.key)`) or a part of the code could
+ * not be read. That is one info line.
  *
  * When sync analysis is available (CDN connected), this rule is skipped
  * because `unused-remote-key` from getSummary() does the same job more accurately.
@@ -23,7 +24,8 @@
 
 import { relative } from "node:path";
 import { matchDynamicPattern } from "../../analyzer/dynamic-matcher.js";
-import { endsWithName, isMentioned, NOT_SURE_HELP, notSureMessage, quotedTextsIn } from "../../utils/key-mentions.js";
+import { unreadAt } from "../../analyzer/unread.js";
+import { endsWithName, isMentioned, NOT_SURE_HELP, notReadMessage, notSureMessage, quotedTextsIn } from "../../utils/key-mentions.js";
 import { RULE_CATEGORY_MAP, RULE_HELP_MAP } from "../categories.js";
 import type {
   HealthRule,
@@ -104,9 +106,10 @@ export const orphanKeysRule: HealthRule = {
     }
     if (unused.length === 0) return [];
 
-    const quoted = quotedTextsIn(context.rootDir);
+    const unread = new Set(context.unread);
+    const quoted = quotedTextsIn(context.rootDir, (path) => unread.add(unreadAt(context.rootDir, path)));
     const named = (key: string) => quoted.has(key) || isMentioned(quoted, key.split(".")[0]!, key.slice(key.indexOf(".") + 1));
-    const orphans = anyKey ? [] : unused.filter((key) => !named(key));
+    const orphans = anyKey || unread.size > 0 ? [] : unused.filter((key) => !named(key));
     const notSure = unused.length - orphans.length;
     const at = { filePath: localeFilePaths?.[sourceLocale] ?? `${sourceLocale}.json`, line: 0, column: 0, rule: RULE_ID, category: RULE_CATEGORY_MAP[RULE_ID] || ("Performance" as const) };
 
@@ -120,7 +123,7 @@ export const orphanKeysRule: HealthRule = {
         namespace: key.split(".")[0] || "default",
       });
     }
-    if (notSure > 0) diagnostics.push({ ...at, severity: "info", message: notSureMessage(notSure, anyKey), help: NOT_SURE_HELP });
+    if (notSure > 0) diagnostics.push({ ...at, severity: "info", message: unread.size > 0 ? notReadMessage(notSure, [...unread]) : notSureMessage(notSure, anyKey), help: NOT_SURE_HELP });
 
     return diagnostics;
   },
