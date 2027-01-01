@@ -1,0 +1,26 @@
+name: lefine_flutter
+description: Texts from the Lefine edge for Flutter apps. Verified downloads, a device copy for offline starts, ICU plurals, and anonymous missing-key reports.
+version: 0.1.0
+homepage: https://lefine.ai
+repository: https://github.com/lefinehq/sdk/tree/main/packages/lefine_flutter
+issue_tracker: https://github.com/lefinehq/sdk/issues
+publish_to: none # remove when Ali gives the go to publish (see README, Publishing)
+topics:
+  - i18n
+  - localization
+  - translations
+
+environment:
+  sdk: ">=3.4.0 <4.0.0"
+  flutter: ">=3.22.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  crypto: ^3.0.3
+  http: ^1.2.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
