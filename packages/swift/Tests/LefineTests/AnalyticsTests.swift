@@ -42,6 +42,16 @@ final class AnalyticsCoreTests: XCTestCase {
     override func setUp() { dir = FileManager.default.temporaryDirectory.appendingPathComponent("lefine-analytics-\(UUID().uuidString)") }
     override func tearDown() { try? FileManager.default.removeItem(at: dir) }
 
+    func testTheEventsEndpointFollowsTheAppsEdge() {
+        func url(_ c: LefineAnalyticsConfig, _ cdn: String) -> String { c.eventsURL(on: URL(string: cdn)!).absoluteString }
+        XCTAssertNil(LefineAnalyticsConfig().endpoint, "unset: the store takes the app's cdn")
+        XCTAssertEqual(url(LefineAnalyticsConfig(), "https://cdn.lefine.ai"), "https://cdn.lefine.ai/v1/sdk/events")
+        XCTAssertEqual(url(LefineAnalyticsConfig(), "http://localhost:8787/"), "http://localhost:8787/v1/sdk/events")
+        XCTAssertEqual(url(LefineAnalyticsConfig(), "https://staging.cdn.test/cdn//"), "https://staging.cdn.test/cdn/v1/sdk/events")
+        XCTAssertEqual(url(LefineAnalyticsConfig(endpoint: URL(string: "https://mine.test/e")!), "http://localhost:8787"), "https://mine.test/e",
+                       "an endpoint the app sets wins")
+    }
+
     func make(_ config: LefineAnalyticsConfig? = nil, send: FakeSend, clock: TestClock, canSend: Bool = true) -> LefineAnalytics {
         LefineAnalytics(config: config ?? options(), workspaceId: "ws_test456", appId: "app_test123", platform: platform, canSend: canSend,
                         queueDirectory: dir, now: { clock.now }, send: canSend ? send.sender : nil)
@@ -406,6 +416,15 @@ final class AnalyticsStoreTests: XCTestCase {
         XCTAssertEqual(names, ["sdk", "env"])
         XCTAssertTrue(eventRequests.isEmpty)
         XCTAssertNil(s.analytics)
+    }
+
+    func testWithoutAnEndpointEventsGoToTheAppsOwnEdge() async throws {
+        // `cdn` is https://cdn.test (a local or staging edge): the events go there, never to production.
+        let s = store(analytics: LefineAnalyticsConfig(flushEvery: 0, sendInDebugBuilds: true))
+        await s.refresh()
+        _ = s.string("nope.missing")
+        await s.flushAnalytics()
+        XCTAssertEqual(eventRequests.map { $0.url!.absoluteString }, ["https://cdn.test/v1/sdk/events"])
     }
 
     func testManifestCanSwitchTheAppOff() async {

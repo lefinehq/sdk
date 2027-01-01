@@ -96,7 +96,9 @@ public final class LefineStore {
         self.locale = locale ?? Locale.preferredLanguages.first ?? "en"
         self.cache = DiskCache(directory: config.cacheDirectory ?? DiskCache.directory(appId: config.appId, appGroup: config.appGroup))
         let canFetch = config.canFetch ?? (Bundle.main.bundleURL.pathExtension != "appex")
-        if let options = config.analytics {
+        if var options = config.analytics {
+            // Events go to the edge the texts come from: an app on a local or staging `cdn` never reports to production.
+            options.endpoint = options.eventsURL(on: config.cdn)
             let platform = AnalyticsPlatform.detect(appVersion: options.appVersion)
             self.platform = platform
             let sender: LefineAnalytics.Sender = { request in
